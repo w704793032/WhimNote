@@ -5,7 +5,6 @@ from pathlib import Path
 _TMP = Path(tempfile.mkdtemp(prefix="whimnote-test-"))
 os.environ.update({
     "APP_ENV": "test",
-    "APP_ACCESS_TOKEN": "test-token",
     "DATABASE_PATH": str(_TMP / "test.db"),
     "FILES_DIR": str(_TMP / "files"),
     "EXPORTS_DIR": str(_TMP / "exports"),
@@ -34,4 +33,5 @@ def client():
 
 @pytest.fixture(scope="session")
 def auth() -> dict[str, str]:
-    return {"Authorization": "Bearer test-token"}
+    """v0.5.1 起 API 免鉴权：整套测试都不带 Authorization，直接验证免登录访问。"""
+    return {}

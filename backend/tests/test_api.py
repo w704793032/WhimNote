@@ -20,12 +20,18 @@ def _minutes(client, auth, session_id):
     return response.json()
 
 
-def test_health_and_auth(client):
+def test_health_and_public_access(client):
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["llm"]["mock"] is True
-    assert health.json()["version"] == "0.5.0"
-    assert client.get("/api/config").status_code == 401
+    assert health.json()["version"] == "0.5.1"
+    # v0.5.1：访问口令已移除，不带 Authorization 也能直接访问所有 API。
+    assert client.get("/api/config").status_code == 200
+    assert client.get("/api/sessions").status_code == 200
+    assert client.get("/api/diagnostics").status_code == 200
+    # 旧的客户端即使仍携带 Authorization 头也不会被拒绝或影响结果。
+    assert client.get("/api/config", headers={"Authorization": "Bearer legacy-token"}).status_code == 200
+    assert client.get("/api/config", headers={"Authorization": "Bearer legacy-token"}).json()["version"] == "0.5.1"
 
 
 def test_config_and_llm_settings(client, auth):

@@ -47,7 +47,7 @@ def test_config_v05_and_summary_preference(client, auth):
     from app import prompts
 
     config = client.get("/api/config", headers=auth).json()
-    assert config["version"] == "0.5.0"
+    assert config["version"] == "0.5.1"
     assert config["llm"]["context_window"] == 64000
     assert config["capabilities"]["url_import"] is True
     assert config["capabilities"]["labels"] is True
@@ -89,10 +89,12 @@ def test_diagnostics_contract_and_privacy(client, auth):
     response = client.get("/api/diagnostics", headers=auth)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["version"] == "0.5.0"
+    assert body["version"] == "0.5.1"
     assert isinstance(body["checks"], list) and body["checks"]
     names = {item["name"] for item in body["checks"]}
-    assert {"access_token_configured", "llm_configured", "data_dirs_writable", "no_dead_jobs", "llm_recent_errors"} <= names
+    assert {"llm_configured", "data_dirs_writable", "no_dead_jobs", "llm_recent_errors"} <= names
+    # v0.5.1：访问口令已移除，诊断不再出现 access_token_configured 检查。
+    assert "access_token_configured" not in names
     assert any(item["name"] == "mock_mode" for item in body["checks"])
     text = json.dumps(body, ensure_ascii=False)
     assert "test-token" not in text

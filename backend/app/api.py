@@ -7,12 +7,11 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import ai_document, db, diagnostics, document_data, events, html_export, jobs, summarize
-from .auth import require_token
 from .config import AUTO_SUMMARY_OPTIONS, APP_VERSION, get_settings
 from .db import next_ulid, now, read_conn, write_tx
 from .labels import LABEL_OPTIONS, is_valid_labels, normalize_labels
@@ -25,7 +24,8 @@ from .prompts import (
 )
 from .settings_service import get_llm_config, public_llm_config, update_llm_config
 
-router = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
+# v0.5.1：访问口令已移除；本机单人服务默认免鉴权（仅监听 127.0.0.1，请勿直接暴露到公网）。
+router = APIRouter(prefix="/api")
 
 TEXT_EXTS = {"txt", "md", "markdown", "json", "csv", "log", "yaml", "yml"}
 IMAGE_EXTS = {"png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "svg"}

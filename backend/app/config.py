@@ -8,7 +8,7 @@ from pydantic import BaseModel
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.5.1"
 
 # 自动总结间隔的可选值（秒）；0 表示不自动总结。
 AUTO_SUMMARY_OPTIONS: tuple[int, ...] = (0, 30, 60, 120, 600)
@@ -45,7 +45,7 @@ class Settings(BaseModel):
     app_env: str = os.getenv("APP_ENV", "development")
     app_host: str = os.getenv("APP_HOST", "127.0.0.1")
     app_port: int = int(os.getenv("APP_PORT", "8000"))
-    access_token: str = os.getenv("APP_ACCESS_TOKEN", "")
+    # v0.5.1 起不再使用访问口令；旧的 APP_ACCESS_TOKEN 环境变量会被忽略。
 
     database_path: str = _abs_path("DATABASE_PATH", "backend/data/whimnote.db")
     files_dir: str = _abs_path("FILES_DIR", "backend/data/files")

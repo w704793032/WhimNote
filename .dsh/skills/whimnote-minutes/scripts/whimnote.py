@@ -174,16 +174,15 @@ def load_settings(args: argparse.Namespace, fallback_base_url: str | None = None
         env_file = (root / ".env").resolve()
     env_values = _parse_env_file(env_file) if env_file else {}
 
+    # v0.5.1 起 WhimNote 访问口令已移除：不带口令即可访问本机服务。
+    # 仍兼容旧版后端 / 显式口令：优先 WHIMNOTE_TOKEN，其次 `.env` 的 APP_ACCESS_TOKEN（如果还在）。
     token = (os.getenv("WHIMNOTE_TOKEN") or "").strip()
     token_source = "env:WHIMNOTE_TOKEN"
     if not token:
         token = (env_values.get("APP_ACCESS_TOKEN") or "").strip()
         token_source = f"env_file:{env_file.name}" if env_file else "missing"
     if not token:
-        raise UsageError(
-            "未找到 WhimNote 访问口令。",
-            hint="请确保 WhimNote 仓库 .env 中有 APP_ACCESS_TOKEN，或设置环境变量 WHIMNOTE_TOKEN / 用 --root、--env-file 指向正确的配置。",
-        )
+        token_source = "not_required"
 
     base_url = (getattr(args, "base_url", None) or os.getenv("WHIMNOTE_URL") or env_values.get("WHIMNOTE_URL") or "").strip()
     if not base_url and fallback_base_url:
@@ -226,7 +225,8 @@ class ApiClient:
 
     def _headers(self, auth: bool, content_type: str | None = None) -> dict[str, str]:
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
-        if auth:
+        if auth and self.settings.token:
+            # 可选兼容：仅当显式提供 WHIMNOTE_TOKEN/APP_ACCESS_TOKEN 时发送（0.5.1+ 免口令，不带此头）。
             headers["Authorization"] = f"Bearer {self.settings.token}"
         if content_type:
             headers["Content-Type"] = content_type
@@ -249,7 +249,7 @@ class ApiClient:
         detail = detail[:1200]
         hint = None
         if exc.code == 401:
-            hint = "访问口令无效。请检查 WHIMNOTE_TOKEN 或 WhimNote 仓库 .env 中的 APP_ACCESS_TOKEN。"
+            hint = "后端仍在要求访问口令（可能是 0.5.0 或更早版本）。请升级 WhimNote 后端到 0.5.1+；若必须兼容旧后端，可设置 WHIMNOTE_TOKEN 或 .env 的 APP_ACCESS_TOKEN。"
         elif exc.code == 409:
             hint = "可能是已有进行中的纪要或纪要已归档；先运行 sessions / status 查看，再决定追加、归档新建或导出。"
         elif exc.code == 502:
@@ -1587,7 +1587,7 @@ def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
     checks.append({"name": "repo_root_detected", "ok": root_ok, "path": str(settings.root) if settings.root else None})
     if not root_ok:
         warnings.append("未定位到 WhimNote 仓库（backend/app/main.py）；如只需调用 API 仍可继续，若需启动后端请设置 WHIMNOTE_ROOT 或 --root。")
-    checks.append({"name": "token_configured", "ok": bool(settings.token), "source": settings.token_source})
+    # v0.5.1 起访问口令已移除：不再检查 token_configured；是否携带旧口令不影响访问。
     try:
         health = client.get("/health", timeout=10)
     except ServiceError as exc:
@@ -1650,6 +1650,7 @@ def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
         "env_file": str(settings.env_file) if settings.env_file else None,
         "base_url": settings.base_url,
         "token_source": settings.token_source,
+        "token_optional": True,
         "token_configured": bool(settings.token),
         "health": health,
         "summary": {
@@ -3063,7 +3064,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"whimnote-minutes-skill {VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("doctor", parents=[common], help="检查服务、口令、仓库与模型配置")
+    p = sub.add_parser("doctor", parents=[common], help="检查服务、仓库与模型配置（0.5.1+ 免口令）")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("sessions", parents=[common], help="列出最近的纪要及进行中的纪要")

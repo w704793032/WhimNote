@@ -2,7 +2,7 @@
 
 > 单用户自用，不做用户管理；owner_id 全表预留（当前恒为 'local'），日后多用户不用改表。
 > 时间列统一 INTEGER UTC epoch 秒；主键统一 TEXT ULID；JSON 列存 TEXT，读写时用 json 校验。
-> 存储：元数据全在 SQLite（WAL），附件按 data/blobs/<sha256[:2]>/<sha256> 落盘；/api/v1/* 一律 Authorization: Bearer $APP_ACCESS_TOKEN（常数时间比较），CORS 只放开本地前端。
+> 存储：元数据全在 SQLite（WAL），附件按 data/blobs/<sha256[:2]>/<sha256> 落盘；/api/v1/* 一律 Authorization: Bearer $APP_ACCESS_TOKEN（常数时间比较），CORS 只放开本地前端。（注：v0.5.1 起访问口令已移除，仅保留 127.0.0.1 监听边界，见方案 §17.17——这段为 v0.4 早期调研快照。）
 > 迁移：schema.sql 为全量基线；变更走 migrations/00N_*.sql + schema_migrations，启动按 version 顺序执行，执行前 VACUUM INTO 备份。
 
 ## 0. 建模总则

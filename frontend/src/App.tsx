@@ -1,22 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  api,
-  ApiError,
-  clearStoredToken,
-  errorMessage,
-  getStoredToken,
-  persistToken,
-  setAccessToken,
-  setUnauthorizedHandler,
-} from './api';
+import { api, errorMessage } from './api';
 import type { AppConfig, NotifyFn } from './types';
-import { LoginPage } from './components/LoginPage';
 import { ToastStack, type ToastItem } from './components/ToastStack';
 import { Icon } from './components/Icon';
 import { Spinner } from './components/common';
 import { Workspace } from './Workspace';
 
-type Phase = 'boot' | 'login' | 'app';
+type Phase = 'boot' | 'error' | 'app';
 
 function BootScreen() {
   return (
@@ -36,10 +26,39 @@ function BootScreen() {
   );
 }
 
+function BootErrorScreen({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <div className="login-page">
+      <div className="login-glow" aria-hidden="true" />
+      <main className="login-card">
+        <div className="login-brand">
+          <span className="brand-mark brand-mark-lg">
+            <Icon name="sparkle" size={21} />
+          </span>
+          <span className="login-wordmark">WhimNote</span>
+        </div>
+        <h1 className="login-title">暂时连不上本机服务</h1>
+        <p className="login-desc">
+          请确认 WhimNote 后端已启动（默认 127.0.0.1:8000），然后点下面的按钮重试。
+        </p>
+        <div className="form-error" role="alert">
+          <Icon name="alert" size={14} />
+          <span>{error}</span>
+        </div>
+        <button type="button" className="btn btn-primary" onClick={onRetry}>
+          <Icon name="refresh" size={14} />
+          重试
+        </button>
+      </main>
+    </div>
+  );
+}
+
 export default function App() {
   const [phase, setPhase] = useState<Phase>('boot');
   const [config, setConfig] = useState<AppConfig | null>(null);
-  const [initialError, setInitialError] = useState<string | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootNonce, setBootNonce] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
 
@@ -60,15 +79,11 @@ export default function App() {
     [dismissToast],
   );
 
-  // 启动校验：localStorage 中已有口令时，带 token 请求 /api/config 验证。
+  // v0.5.1：访问口令已移除。启动时直接加载配置并进入工作台，不再有登录页或退出登录。
   useEffect(() => {
-    const stored = getStoredToken();
-    if (!stored) {
-      setPhase('login');
-      return;
-    }
-    setAccessToken(stored);
     let cancelled = false;
+    setPhase('boot');
+    setBootError(null);
     void (async () => {
       try {
         const loaded = await api.getConfig();
@@ -77,64 +92,25 @@ export default function App() {
         setPhase('app');
       } catch (bootFailure) {
         if (cancelled) return;
-        if (bootFailure instanceof ApiError && bootFailure.status === 401) {
-          clearStoredToken();
-          setInitialError('口令已失效，请重新输入。');
-        } else {
-          setInitialError(errorMessage(bootFailure));
-        }
-        setPhase('login');
+        setBootError(errorMessage(bootFailure));
+        setPhase('error');
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [bootNonce]);
 
-  // 主界面里任何请求 401：清 token 并回到口令页。
-  useEffect(() => {
-    if (phase !== 'app') {
-      setUnauthorizedHandler(null);
-      return;
-    }
-    setUnauthorizedHandler(() => {
-      setConfig(null);
-      setInitialError('登录已失效，请重新输入口令。');
-      setPhase('login');
-    });
-    return () => setUnauthorizedHandler(null);
-  }, [phase]);
-
-  const handleLogin = useCallback(async (token: string) => {
-    setAccessToken(token);
-    try {
-      const loaded = await api.getConfig();
-      persistToken(token);
-      setConfig(loaded);
-      setInitialError(null);
-      setPhase('app');
-    } catch (loginFailure) {
-      setAccessToken(null);
-      throw loginFailure;
-    }
-  }, []);
-
-  const handleLogout = useCallback(() => {
-    clearStoredToken();
-    setConfig(null);
-    setInitialError(null);
-    setToasts([]);
-    setPhase('login');
-  }, []);
+  const retryBoot = useCallback(() => setBootNonce((value) => value + 1), []);
 
   return (
     <>
       {phase === 'boot' ? (
         <BootScreen />
-      ) : phase === 'login' || !config ? (
-        <LoginPage initialError={initialError} onLogin={handleLogin} />
+      ) : phase === 'error' || !config ? (
+        <BootErrorScreen error={bootError || '暂时无法连接后端服务。'} onRetry={retryBoot} />
       ) : (
-        <Workspace config={config} notify={notify} onLogout={handleLogout} />
+        <Workspace config={config} notify={notify} />
       )}
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </>

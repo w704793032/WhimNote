@@ -18,14 +18,12 @@ logger = logging.getLogger("whimnote")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    if not settings.access_token:
-        logger.warning("APP_ACCESS_TOKEN 未配置，所有 API 将返回 401")
     init_db()
     recover_jobs()
     stop_event = asyncio.Event()
     worker = asyncio.create_task(worker_loop(stop_event))
     logger.info(
-        "WhimNote 启动完成（数据库=%s，LLM=%s，mock=%s）",
+        "WhimNote 启动完成（免登录本机模式；数据库=%s，LLM=%s，mock=%s）",
         settings.database_path,
         "已配置" if settings.llm_configured else "未配置",
         settings.llm_mock,

@@ -2,14 +2,14 @@
 
 脚本：`scripts/whimnote.py`（Python 3.10+，仅标准库）。所有命令输出 JSON 到 stdout；失败时也输出 `{"ok": false, "error": {...}}`，并用非零退出码。
 
-技能版本 **0.3.0**（对应 WhimNote 0.5.0+；0.4.0 后端仍兼容原有命令，新命令会明确提示升级）。MCP stdio 服务：`scripts/mcp_server.py`（见 `references/mcp.md`）。
+技能版本 **0.3.0**（对应 WhimNote 0.5.1+；**0.5.1 起后端免访问口令**，脚本无需 token 即可调用；0.5.0 及更早后端仍兼容原有命令但需要口令，新命令会明确提示升级）。MCP stdio 服务：`scripts/mcp_server.py`（见 `references/mcp.md`）。
 
 ## 环境与路径
 
 | 项 | 说明 |
 |---|---|
 | 服务地址 | `--base-url` > `WHIMNOTE_URL` > `.env` 的 `WHIMNOTE_URL` >（监听续用）状态文件里的 `base_url` > `.env` 的 `APP_HOST`/`APP_PORT` > `http://127.0.0.1:8000` |
-| 访问口令 | `WHIMNOTE_TOKEN` > `.env` 的 `APP_ACCESS_TOKEN`；口令不会出现在输出里 |
+| 访问口令 | **v0.5.1 起不需要**（`token_source: not_required`，不发送 Authorization）；仅兼容旧后端时可选 `WHIMNOTE_TOKEN` > 旧 `.env` 的 `APP_ACCESS_TOKEN`；不会出现在输出里 |
 | 监听状态文件 | `--state-file` > `WHIMNOTE_LISTEN_STATE` > `~/.dsh/whimnote-minutes/listening-<DSH_SESSION_ID>.json`（无 session 环境变量时 `listening.json`）；不保存 token |
 | MCP 监听状态文件 | `mcp_server.py` 进程固定：`--state-file` > `WHIMNOTE_LISTEN_STATE` > `~/.dsh/whimnote-minutes/mcp-listening.json`；调用 CLI 时显式传 `--state-file`，不同 MCP 客户端互不覆盖 |
 | 仓库根目录 | `--root` > `WHIMNOTE_ROOT` > 脚本所在路径向上查找 `backend/app/main.py` > 当前目录向上查找；也可用 `--env-file` 指定环境文件 |
@@ -120,7 +120,7 @@ listen start  ->  active=true  ->  listen record × N  ->  listen finish --actio
 | 没有活跃监听时调用 `listen record` | `usage`（退出 2），`details.last_session_id` | 不要假装记录；按普通对话处理，或经用户明确要求后 `listen start --session-id` |
 | 监听会话已归档 | `usage`，状态自动 inactive | 告诉用户；需继续则新开/归档新建 |
 | 记录不足 3 条时 `listen finish` | `usage`（退出 2），状态保持 active | 告诉用户还差几条，继续记录或 `listen stop` |
-| 服务/口令/AI 失败 | `service`（退出 3），状态保持 active | 按 hint 修复后重试；或 `listen stop` |
+| 服务/AI 失败（含旧后端 401） | `service`（退出 3），状态保持 active | 按 hint 修复后重试（401 → 升级后端到 0.5.1+，或设置可选 `WHIMNOTE_TOKEN`）；或 `listen stop` |
 | 导出校验失败 | `verification_failed`（退出 4），状态保持 active | 不交付；查看 failed_checks，重试或 `listen stop` |
 ## v0.5 新命令：URL 剪藏、标签、JSONL 备份/恢复、事件与 checkpoint
 
@@ -190,10 +190,10 @@ listen start  ->  active=true  ->  listen record × N  ->  listen finish --actio
 - 继承只带 checkpoint 要点，不复制旧消息；旧纪要保持原状态；新纪要仍至少需 `min_records` 条记录才生成总结（起手可用 `import-url` 或 `listen record` 补足）。
 ## `doctor`
 
-检查仓库定位、口令来源、`/api/health`、`/api/config`，并在后端提供 `GET /api/diagnostics`（0.5.0+）时合并其检查与告警。返回：`root`、`env_file`、`base_url`、`token_source`、`health`、`summary`（min_records/default_auto_seconds/auto_options + direct/map/reduce/reduce_fanout 预算）、`llm`（configured/mock/models/context_window）、`capabilities`（如 `supports_images`、`url_import`、`labels`、`jsonl` 等）、`limits`、`diagnostics`、`checks`、`warnings`。
+检查仓库定位、`/api/health`、`/api/config`，并在后端提供 `GET /api/diagnostics`（0.5.0+）时合并其检查与告警。v0.5.1 起免口令：不再有 `token_configured` 检查，`token_source` 默认 `not_required`（仅显式设置旧 token 时才为来源）。返回：`root`、`env_file`、`base_url`、`token_source`、`token_optional`、`health`、`summary`（min_records/default_auto_seconds/auto_options + direct/map/reduce/reduce_fanout 预算）、`llm`（configured/mock/models/context_window）、`capabilities`（如 `supports_images`、`url_import`、`labels`、`jsonl` 等）、`limits`、`diagnostics`、`checks`、`warnings`。
 
 - `diagnostics`：`{available:true, ok, version, generated_at, runtime, config}`（`checks`/`warnings` 已并入顶层）；敏感字段（api_key/token/secret 等）会被脚本脱敏成 `***`。
-- 旧后端 404 时：`diagnostics={available:false, reason:...}`，`checks` 只保留 `repo_root_detected`、`token_configured`，其余按原有行为继续；诊断接口其它错误仅记 warning，不让 `doctor` 失败。
+- 旧后端 404 时：`diagnostics={available:false, reason:...}`，`checks` 只保留 `repo_root_detected`，其余按原有行为继续；诊断接口其它错误仅记 warning，不让 `doctor` 失败。
 - 服务不可达时按退出码 3 报错并提示启动命令。
 
 ## `sessions` / `status`
@@ -307,7 +307,7 @@ listen start  ->  active=true  ->  listen record × N  ->  listen finish --actio
 |---|---|---|
 | `decision_required` | 已有进行中纪要，未决定追加/归档（`run`/`record --new`/`listen start --new`/`import-url --new`/`restore --activate`/`--continue-from` 新建） | 询问用户：追加/接着记（`--session-id`）还是明确同意归档新建（`--archive-current`）；`restore` 激活时也可选「去掉 --activate 只导入为归档」 |
 | `usage` | 参数错误、输入为空、记录不足 3 条、附件不存在/超限/图片能力未开启、未知标签、`--continue-from` 与 `--session-id` 同用、`--archive-current` 单独使用、URL 非法/关闭 | 按 `error.hint` 修正；不要编造记录凑数；图片能力可在 WhimNote 设置中开启 |
-| `service` | 服务不可达（3）、401、409、AI 502、URL 抓取 502、旧后端缺 v0.5 接口（404/405） | 看 `error.hint`/`details.status`；启动后端、检查口令、重试或换标准引擎；旧后端需升级到 0.5.0+ 才能用新命令；`import-url` 失败时若已建纪要，`details.session_id` 可续用 |
+| `service` | 服务不可达（3）、401、409、AI 502、URL 抓取 502、旧后端缺 v0.5 接口（404/405） | 看 `error.hint`/`details.status`；启动后端、重试或换标准引擎；若 401 说明旧后端（0.5.0 或更早）仍要口令：升级到 0.5.1+ 或设置可选 `WHIMNOTE_TOKEN`；旧后端需升级到 0.5.0+ 才能用新命令；`import-url` 失败时若已建纪要，`details.session_id` 可续用 |
 | `verification_failed` | 导出缺内容/不满足离线要求/来源引用或链接缺失 | 不要交付；看 `failed_checks`（含 `source_refs_valid` / `source_links_preserved` 的 detail），重新 export 或检查源数据/服务 |
 | `usage`（listen 专属） | 无活跃监听、监听会话已归档、finish 与当前监听会话不一致、记录不足 | 按 `error.hint` 处理；不要自动重开监听，除非用户明确要求继续记录/补记 |
 

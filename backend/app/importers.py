@@ -34,7 +34,7 @@ except Exception:  # pragma: no cover - 环境缺包时的兜底
 
 logger = logging.getLogger("whimnote.importers")
 
-DEFAULT_USER_AGENT = "WhimNote/0.5.0 (+URL importer)"
+DEFAULT_USER_AGENT = "WhimNote/0.5.1 (+URL importer)"
 MAX_URL_LENGTH = 4096
 TRUNCATION_MARKER = "\n\n…（已截断）"
 PDF_MAX_PAGES = 200

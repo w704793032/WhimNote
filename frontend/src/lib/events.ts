@@ -1,4 +1,4 @@
-// SSE 事件流：fetch + ReadableStream（Authorization: Bearer 走请求头，口令不进 URL），
+// SSE 事件流：fetch + ReadableStream（v0.5.1 起免鉴权，不再需要 Authorization 头），
 // 解析 id/event/data 帧；断线按 1s→2s→4s→8s→10s 退避自动重连，并用 Last-Event-ID / since_id 续传。
 import type { EventStreamState, ServerEvent } from '../types';
 
@@ -9,10 +9,6 @@ export interface EventStreamOptions {
   sinceId?: number;
   onEvent: (event: ServerEvent) => void;
   onStateChange?: (state: EventStreamState) => void;
-  /** 由 API 层注入：从内存读取口令（不要读 URL / localStorage 之外的来源）。 */
-  getToken?: () => string | null;
-  /** 由 API 层注入：401 时清理口令并回到登录页。 */
-  onUnauthorized?: () => void;
   fetchImpl?: typeof fetch;
   endpoint?: string;
 }
@@ -175,8 +171,6 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamHandle 
       Accept: 'text/event-stream',
       'Cache-Control': 'no-cache',
     };
-    const token = options.getToken?.() ?? null;
-    if (token) headers.Authorization = `Bearer ${token}`;
     if (lastEventId > 0) headers['Last-Event-ID'] = String(lastEventId);
 
     if (attempt === 0) setState('connecting');
@@ -198,12 +192,6 @@ export function subscribeEvents(options: EventStreamOptions): EventStreamHandle 
         connectionTimer = null;
       }
       if (closed) return;
-      if (response.status === 401) {
-        closed = true;
-        setState('unauthorized');
-        options.onUnauthorized?.();
-        return;
-      }
       if (!response.ok || !response.body) {
         throw new Error(`SSE 连接失败（HTTP ${response.status}）`);
       }

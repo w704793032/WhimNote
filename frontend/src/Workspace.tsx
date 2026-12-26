@@ -33,7 +33,6 @@ import { Modal, Spinner, StatusBadge } from './components/common';
 interface WorkspaceProps {
   config: AppConfig;
   notify: NotifyFn;
-  onLogout: () => void;
 }
 
 const MIN_SUMMARY_RECORDS = 3;
@@ -267,7 +266,7 @@ function NewSessionModal({
   );
 }
 
-export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
+export function Workspace({ config, notify }: WorkspaceProps) {
   const [appConfig, setAppConfig] = useState<AppConfig>(config);
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -1159,10 +1158,6 @@ useEffect(() => {
               <Icon name="refresh" size={14} />
               重试
             </button>
-            <button type="button" className="btn btn-ghost" onClick={onLogout}>
-              <Icon name="logout" size={14} />
-              退出登录
-            </button>
           </div>
         </div>
       </div>
@@ -1179,7 +1174,6 @@ useEffect(() => {
         onCreate={openCreateModal}
         onOpenHistory={handleOpenHistory}
         onOpenSettings={() => setSettingsOpen(true)}
-        onLogout={onLogout}
       />
 
       <div className="workspace">

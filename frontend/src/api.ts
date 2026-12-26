@@ -1,4 +1,4 @@
-// 统一 API 访问层：所有请求都带 Authorization: Bearer <token>；401 时清除本地 token 并交由 App 回到口令页。
+// 统一 API 访问层：v0.5.1 起访问口令已移除，本机 API 免鉴权直接访问；SSE 也用普通 fetch 订阅。
 import type {
   AiPreviewResponse,
   AppConfig,
@@ -34,11 +34,6 @@ import {
 } from './lib/events';
 
 const API_BASE = '/api';
-export const TOKEN_STORAGE_KEY = 'whimnote_token';
-
-let accessToken: string | null = null;
-let unauthorizedHandler: (() => void) | null = null;
-
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -57,44 +52,6 @@ export function errorMessage(error: unknown): string {
   return '发生未知错误，请稍后重试';
 }
 
-export function getStoredToken(): string | null {
-  try {
-    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function setAccessToken(token: string | null): void {
-  accessToken = token;
-}
-
-export function persistToken(token: string): void {
-  try {
-    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
-  } catch {
-    // 本地存储不可用时仅保留内存中的 token。
-  }
-}
-
-export function clearStoredToken(): void {
-  accessToken = null;
-  try {
-    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
-}
-
-export function setUnauthorizedHandler(handler: (() => void) | null): void {
-  unauthorizedHandler = handler;
-}
-
-function triggerUnauthorized(): void {
-  clearStoredToken();
-  unauthorizedHandler?.();
-}
-
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   json?: unknown;
@@ -102,8 +59,6 @@ interface RequestOptions {
   /** 直接发送文本请求体（JSONL 导入等）。 */
   textBody?: string;
   contentType?: string;
-  auth?: boolean;
-  token?: string | null;
   blob?: boolean;
 }
 
@@ -114,7 +69,7 @@ interface ParsedError {
 
 const STATUS_FALLBACK: Record<number, string> = {
   400: '请求无效，请检查输入后重试。',
-  401: '口令无效或已失效，请重新输入。',
+  401: '请求未授权（服务可能仍在要求访问口令，请升级后端）。',
   403: '没有访问权限。',
   404: '请求的资源不存在。',
   409: '操作冲突，请刷新后重试。',
@@ -128,11 +83,8 @@ const STATUS_FALLBACK: Record<number, string> = {
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method, json, form } = options;
-  const useAuth = options.auth !== false;
-  const token = options.token !== undefined ? options.token : accessToken;
 
   const headers: Record<string, string> = { Accept: 'application/json' };
-  if (useAuth && token) headers.Authorization = `Bearer ${token}`;
 
   let body: BodyInit | undefined;
   if (form) {
@@ -157,10 +109,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
-      triggerUnauthorized();
-      throw new ApiError('口令无效或已失效，请重新输入。', 401, 'unauthorized');
-    }
     const parsed = await readError(response);
     throw new ApiError(parsed.message, response.status, parsed.code);
   }
@@ -223,10 +171,6 @@ function resolveApiUrl(path: string): string {
   return path.startsWith('/') ? `${API_BASE}${path}` : `${API_BASE}/${path}`;
 }
 
-function authHeader(): Record<string, string> {
-  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
-}
-
 function parseFilenameFromDisposition(header: string | null): string | null {
   if (!header) return null;
   try {
@@ -256,7 +200,7 @@ function triggerDownload(blob: Blob, filename: string): void {
 
 export const api = {
   health(): Promise<HealthInfo> {
-    return request<HealthInfo>('/health', { auth: false });
+    return request<HealthInfo>('/health');
   },
 
   getConfig(): Promise<AppConfig> {
@@ -402,37 +346,26 @@ export const api = {
     });
   },
 
-  /** 应用级 SSE 事件订阅（自动重连 / 续传；401 走既有 unauthorized 处理）。 */
+  /** 应用级 SSE 事件订阅（自动重连 / 续传；免鉴权 fetch 流）。 */
   subscribeEvents(options: EventStreamSubscribeOptions): EventStreamHandle {
-    return subscribeEventsRaw({
-      ...options,
-      getToken: () => accessToken,
-      onUnauthorized: triggerUnauthorized,
-    });
+    return subscribeEventsRaw(options);
   },
 };
 
-export type EventStreamSubscribeOptions = Omit<
-  EventStreamOptions,
-  'getToken' | 'onUnauthorized'
->;
+export type EventStreamSubscribeOptions = EventStreamOptions;
 
 const DEFAULT_DOWNLOAD_FILENAME = 'whimnote-纪要.md';
 
-/** 带 Bearer 拉取 blob 并触发保存；集中处理 401 与错误消息。 */
+/** 拉取 blob 并触发保存；集中处理错误消息（免鉴权）。 */
 async function fetchBlobUrl(url: string, fallbackName: string): Promise<string> {
   let response: Response;
   try {
-    response = await fetch(url, { headers: authHeader() });
+    response = await fetch(url);
   } catch {
     throw new ApiError('下载失败：无法连接后端服务。');
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
-      triggerUnauthorized();
-      throw new ApiError('口令无效或已失效，请重新输入。', 401, 'unauthorized');
-    }
     const parsed = await readError(response);
     throw new ApiError(parsed.message, response.status, parsed.code);
   }
@@ -446,7 +379,7 @@ async function fetchBlobUrl(url: string, fallbackName: string): Promise<string> 
   return filename;
 }
 
-/** 带鉴权下载导出文件并触发浏览器保存，返回实际使用的文件名。 */
+/** 下载导出文件并触发浏览器保存，返回实际使用的文件名。 */
 export async function downloadExportFile(file: ExportFile): Promise<string> {
   const url = resolveApiUrl(
     file.download_url && file.download_url.trim()

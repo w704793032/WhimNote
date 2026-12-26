@@ -4,15 +4,15 @@
 
 当前进度：**M0 基座 + M1 纪要闭环 + 面向长期记忆的 v0.5 增强** 已可运行；长期原子记忆、日摘要、检索问答仍属 M2/M3。
 
-> 本机正在运行：<http://127.0.0.1:8000>（用 `.env` 里的 `APP_ACCESS_TOKEN` 登录）。
+> 本机正在运行：<http://127.0.0.1:8000>（**v0.5.1 起免登录**，直接打开即进入工作台；服务仅监听 127.0.0.1，请勿直接暴露公网）。
 
 ## 界面预览
 
 截图来自本机真实 LLM（`deepseek-v4.1-flash-economy`）运行的示例记录：
 
-| 登录 | 工作台（右侧纪要预览支持「纪要 / 配图 / 原始记录」三个标签） |
+| 旧版登录页（v0.5.1 起已移除，免登录直接进入工作台） | 工作台（右侧纪要预览支持「纪要 / 配图 / 原始记录」三个标签） |
 |------|------|
-| ![登录](docs/assets/ui-login.png) | ![工作台](docs/assets/ui-workspace.png) |
+| ![旧版登录页](docs/assets/ui-login.png) | ![工作台](docs/assets/ui-workspace.png) |
 
 | 图片可选用途（自动判断 / 内容来源 / 纪要插图） | 图片预览灯箱（点击缩略图放大） |
 |------|------|
@@ -44,6 +44,8 @@
 
 ## 已实现（v0.5）
 
+> **v0.5.1（2026-12-26）：访问口令已移除。** 打开页面直接进入工作台，不需要登录；API 也不再要求 `Authorization`。服务默认只监听 `127.0.0.1`，任何能访问该端口的人/进程都可读写数据——请勿把 8000 直接暴露到公网；远程使用请走 SSH 隧道或自行在反向代理层加鉴权。
+
 ### v0.5 新增（参考 Sparrow 的六项改进）
 
 - **分层总结（map-reduce）与锚点**：小批次仍直连滚动；当待总结内容超过 token 预算（`SUMMARY_DIRECT_MAX_TOKENS=8000`）时，自动「分段摘要（map）→ 中间归并 → 最终草稿（reduce）」，解决超长会话与单条长文（URL 剪藏 / PDF）的上下文溢出；总结制品记录 `meta`（模式 / 段数 / 调用数 / 预算）、由代码提取的 `anchors`（消息 seq、附件文件名、URL、网页标题、用户标签）与带引文的 `source_refs`；`summary_segment` 保留分段和中间归并结果供审计；
@@ -54,12 +56,12 @@
 - **PDF / DOCX 正文抽取**：上传 `.pdf`（pypdf，最多 200 页；扫描版会提示暂不支持 OCR）与 `.docx`（标准库解析段落/表格）自动抽取正文，参与总结与原始记录；超限、加密、损坏的原因会显示在附件上；
 - **消息标注**：每条消息可标「决议 / 待办 / 证据 / 重点 / 存疑」，作为高置信提示进入总结 prompt、原始记录与 HTML 导出；随时可改，不改原文；
 - **JSONL 会话备份/恢复**：会话可导出 `whimnote-session v1` JSONL（事件日志：`session` / `attachment`（可选 base64）/ `message`（含 labels、source_url）/ `summary_artifact`（含 anchors/meta/source_refs）/ `checkpoint` / `ai_document`）；导入默认恢复为归档会话（`activate=1` 时遵守单 active 规则）；用于备份、迁移、diff/回放与 Agent 消费；
-- **设置与诊断增强**：模型上下文窗口（`context_window`）、总结偏好（≤2000 字，只影响表达/重点，不改变 JSON 结构、事实与来源规则）、`GET /api/diagnostics`（占位口令/Key、Mock、目录可写、任务 dead、近 24h 模型错误分类、预算）并在设置页展示；提示词外置到 `backend/prompts/*.md` 并带版本（`rolling-v3 / segment-v1 / rollup-v1 / checkpoint-v1 / ai-html-v3`）；
+- **设置与诊断增强**：模型上下文窗口（`context_window`）、总结偏好（≤2000 字，只影响表达/重点，不改变 JSON 结构、事实与来源规则）、`GET /api/diagnostics`（占位 Key、Mock、目录可写、任务 dead、近 24h 模型错误分类、预算）并在设置页展示；提示词外置到 `backend/prompts/*.md` 并带版本（`rolling-v3 / segment-v1 / rollup-v1 / checkpoint-v1 / ai-html-v3`）；
 - **Agent 技能 v0.3.0**：新增 `import-url / label / backup / restore / events / --continue-from` 等 CLI；`verify` 增加 `source_refs_valid` 与 `source_links_preserved`（标准 16 项 / AI 17 项）；新增 MCP stdio 服务（`scripts/mcp_server.py`），支持 MCP 的客户端可原生调用记录、监听、总结、导出、校验、剪藏、标签与备份工具；
 
 ### v0.4 基线能力
 
-- 口令登录（单用户，一个 `APP_ACCESS_TOKEN`）；
+- **本机单人使用，v0.5.1 起免登录**：没有访问口令，也没有登录/退出按钮；API 免鉴权（仅建议绑定 127.0.0.1，不要直接暴露公网）；
 - 聊天式收件：文字、多文件上传；**支持直接 Ctrl+V 粘贴剪贴板图片**（进入待发送列表，默认自动判断用途，可改选）；附件按 sha256 落盘，文本类文件自动抽取文本；
 - **键盘操作**：**Enter 发送**，Ctrl / ⌘ + Enter（或 Shift + Enter）换行；中文输入法选词时的 Enter 不会误发送；
 - **图片预览**：粘贴或选择图片后在待发送区显示缩略图；发送后在时间线以图片卡片显示；点击任意缩略图可打开灯箱放大，Esc / 点击遮罩关闭；
@@ -110,7 +112,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r backend\requirements.txt
 Copy-Item .env.example .env
-# 编辑 .env：至少填 APP_ACCESS_TOKEN、LLM_BASE_URL、LLM_API_KEY、模型名
+# 编辑 .env：填 LLM_BASE_URL、LLM_API_KEY、模型名（v0.5.1 起无需访问口令）
 ```
 
 ### 2. 启动后端
@@ -131,7 +133,7 @@ npm install
 npm run dev
 ```
 
-打开 <http://127.0.0.1:5173>，输入 `.env` 里的 `APP_ACCESS_TOKEN` 登录。Vite 已把 `/api` 代理到 8000。
+打开 <http://127.0.0.1:5173>，直接进入工作台（v0.5.1 起无需登录）。Vite 已把 `/api` 代理到 8000。
 
 或一次性构建后由 FastAPI 同源托管（之后访问 <http://127.0.0.1:8000>）：
 
@@ -143,7 +145,7 @@ npm run build
 
 ## 使用说明
 
-1. 打开页面 → 输入访问口令；
+1. 打开页面（v0.5.1 起免登录，直接进入工作台）；
 2. 点右上角「开始记录」，输入标题；可选填写「背景 / 主题」来引导总结；之后发的文字/图片/文件都会进入这场纪要；
 3. 发图片：点「选择文件」或直接在输入框 Ctrl+V 粘贴截图（会显示缩略图，点击可放大）；发送前可在文件条上选择用途：「自动判断 / 内容来源 / 纪要插图」；发送后在时间线以图片卡片显示，点击可放大预览，插图分析完成后卡片上会显示自动图注；
 4. 输入框按 **Enter 发送**；需要换行用 **Ctrl / ⌘ + Enter** 或 Shift + Enter；
@@ -226,14 +228,15 @@ $skill = '.dsh\skills\whimnote-minutes\scripts\whimnote.py'
 
 直接对 Agent 说「开始记录」或「把这份记录整理成纪要并导出 HTML」时，`whimnote-minutes` 技能会被匹配；详细协议、参数、JSON 输出、校验项与边界见 [SKILL.md](.dsh/skills/whimnote-minutes/SKILL.md)、[CLI 参考](.dsh/skills/whimnote-minutes/references/cli.md)、[校验与边界](.dsh/skills/whimnote-minutes/references/verification.md)、[MCP 接入](.dsh/skills/whimnote-minutes/references/mcp.md)。
 
-### 验证（v0.3.0 / WhimNote v0.5.0）
+### 验证（v0.3.0 / WhimNote v0.5.1）
 
 - **DSH 加载**：技能目录被识别为 `whimnote-minutes`（catalog 描述已含剪藏/标签/续会/备份恢复/MCP），`SKILL.md` v0.3.0 与资源基目录可加载；
 - **CLI（隔离 mock 后端 8010，临时 DB/附件/导出，不触碰生产）**：`doctor`（合并 diagnostics）、`import-url`（真实抓取 example.com 正文 156 字；`ftp://` 与 `127.0.0.1` 被拒绝）、`record`、`label`（`--labels decision,key` 保存/清空；实测发现 `_label_options` 把对象数组当字符串的 bug，已修复并复测）、`summarize`、`checkpoint`（`checkpoint-v1`）、`backup`（5.8KB JSONL，含依赖字段）→ `restore`（归档会话、3 条消息）、`events`、`export`（标准排版，16/16 校验含 `source_refs_valid: refs=3, quotes_checked=3` 与 `source_links_preserved: links=1`）、`verify` 独立复验通过；
 - **监听续会**：`listen start --new --title CLI续听测试 --continue-from <归档SSE实时测试> --archive-current --text ...` → 新会话 `continued_from_title=SSE实时测试`、context 含「继承自《SSE实时测试》的要点」；`listen record` ×2、`listen status`（head_seq=3）、`listen stop` 正常；此时无监听状态残留；
 - **MCP**：`examples/mcp_probe.py` 通过 initialize（protocol 2024-11-05 / server whimnote-minutes v0.3.0）、ping、17 个工具、-32601/-32602 协议错误；`--call whimnote_doctor` 与 `--call whimnote_label`（args-file 传 `labels: ['action','key']`）成功，后端消息 seq 2 的 labels 正确落库；
 - **既有 v0.2 流程**：监听/批量/Agent 多轮真实调用在 v0.2 阶段已通过（记录→总结→导出 14/15 项、结束即结束不自动续听、隔离库）；v0.3.0 改动复用同一 CLI 协议，回归通过；
-- **生产发布（2026-12-26 14:26）**：先停旧服务并用 SQLite backup API 备份到 `backend/data/backups/whimnote-pre-v05-20261226-142650.db`（integrity ok）；启动 v0.5.0 时首次因「旧库缺列即建索引」迁移顺序失败，已改为迁移先于 schema 并复测（旧库副本迁移出 4 会话/24 消息/13 制品、列/表/索引齐全、重复 init 幂等，新库创建正常）；重启后 `/api/health`=0.5.0 mock=false，4 场（1 active「dsh模型配置教程」head_seq=4、draft_version=3）与 24 消息/13 制品全保留，`/api/diagnostics` ok=true（9 项、0 警告、无口令/Key 泄露），旧导出 `verify` 16/16 通过（旧 `source_refs` 无 quote 时跳过引文比对），生产页面登录加载正常、console 无错误。
+- **v0.5.1 去口令验证（2026-12-26 16:20）**：停旧服务并备份 `backend/data/backups/whimnote-pre-v051-20261226-1620.db`（integrity ok）后移除生产 `.env` 的 `APP_ACCESS_TOKEN` 并重启；后端整套 pytest（79 项）在**不发送 Authorization 头**（`auth` fixture 改为空对象）下通过；前端构建通过（模块 48，JS 251.07KB）；Playwright 生产：打开首页 0.36 秒直接进入工作台、无登录表单/无退出按钮、localStorage 里残留旧 token 也不会被读取、0 个 Authorization 请求头、无 console 错误、SSE 已连接；API 无头访问 `/api/config`、`/api/sessions`、`/api/diagnostics` 均 200，旧 `Authorization` 头被忽略；诊断 ok=true、8 项检查（去掉 `access_token_configured`）；数据 4 场/24 消息/13 制品/3 附件完整；技能在无 `WHIMNOTE_TOKEN` 下 `doctor` 正常（`token_source=not_required`）、`sessions` 4 场、旧导出 `verify` 16/16、MCP `whimnote_doctor` 调用成功；
+- **生产发布（2026-12-26 14:26，v0.5.0）**：先停旧服务并用 SQLite backup API 备份到 `backend/data/backups/whimnote-pre-v05-20261226-142650.db`（integrity ok）；启动 v0.5.0 时首次因「旧库缺列即建索引」迁移顺序失败，已改为迁移先于 schema 并复测（旧库副本迁移出 4 会话/24 消息/13 制品、列/表/索引齐全、重复 init 幂等，新库创建正常）；重启后 `/api/health`=0.5.0 mock=false，4 场（1 active「dsh模型配置教程」head_seq=4、draft_version=3）与 24 消息/13 制品全保留，`/api/diagnostics` ok=true（9 项、0 警告、无口令/Key 泄露），旧导出 `verify` 16/16 通过（旧 `source_refs` 无 quote 时跳过引文比对），生产页面登录加载正常、console 无错误。
 
 ## 大模型配置（设置页 / `.env`）
 
@@ -259,7 +262,8 @@ $skill = '.dsh\skills\whimnote-minutes\scripts\whimnote.py'
 | `URL_IMPORT_ALLOW_PRIVATE` | 默认 0：拒绝内网/回环地址；仅可信环境需要剪藏内网链接时设 1 |
 | `DOCUMENT_EXTRACT_MAX_MB` / `DOCUMENT_EXTRACT_MAX_CHARS` | PDF/DOCX 正文抽取上限（默认 20MB / 50000 字） |
 | `IMPORT_MAX_MB` / `SSE_REPLAY_SIZE` | JSONL 导入大小上限（默认 200MB）/ SSE 环形缓冲事件数（默认 500） |
-| `APP_ACCESS_TOKEN` | 访问口令 |
+
+> v0.5.1 起不再有 `APP_ACCESS_TOKEN`（`.env` 里残留的旧变量会被忽略；技能 `WHIMNOTE_TOKEN` 也非必需，仅兼容旧后端）。
 
 `GET /api/config` 可查看当前生效的模型、模型能力、总结预算、标签与提示词版本（不含密钥）；`GET /api/diagnostics` 提供系统自检。设置页的 `context_window` 与 `summary_preference` 保存在本机 SQLite，优先于 `.env`。
 
@@ -291,7 +295,7 @@ cd frontend; npm run build
 
 测试文件（79 项）：`test_api.py` 14（既有回归）、`test_importers.py` 41（URL 安全校验/抓取/正文抽取、DOCX/PDF 与异常）、`test_session_io.py` 8（JSONL 容错/缺失附件/序号修复）、`test_llm_retry.py` 6（重试/错误类型/预算分组）、`test_v05.py` 10（分层总结/锚点/标签/checkpoint/继承/SSE/URL/DOCX/JSONL 回环/诊断/旧库迁移顺序回归）。技能离线测试 12 项在 `.dsh/skills/whimnote-minutes/tests/test_skill_cli.py`。
 
-## API 摘要（均需 `Authorization: Bearer <APP_ACCESS_TOKEN>`，`/api/health` 除外）
+## API 摘要（v0.5.1 起全部免鉴权；`/api/health` 仍可用于探活）
 
 - 纪要：`POST /api/sessions`（可带 `context`、`archive_current`、`continue_from` 继承上一场；返回 `session`/`checkpoint`/`warnings`）、`GET /api/sessions`、`GET /api/sessions/{id}`、`PATCH /api/sessions/{id}`（标题/背景/`auto_summary_seconds`：`0/30/60/120/600`）、`POST /api/sessions/{id}/archive`、`GET/POST /api/sessions/{id}/checkpoint`（读取或生成续接要点）；
 - 总结：`GET /api/sessions/{id}/minutes`（含 `summarizing` / `summary_job_status` / `summary_job` 尝试次数与最近错误；artifact 含 `meta`、`anchors`、`source_refs`；`/api/config` 返回可选档位、预算与提示词版本）、`GET /api/sessions/{id}/preview`（右侧预览：与导出一致的 `figures` + `raw_messages`，原始消息含 labels/来源链接）、`POST /api/sessions/{id}/refresh-summary`（≥3 条；正在总结时 `ignored: true`；已覆盖全部记录时 `refresh_all: true` 从头重算；超预算自动分层）、`POST /api/sessions/{id}/ai-document/preview`、`POST /api/sessions/{id}/export`（`format: "html"`，`engine: "standard" | "ai"`）、`GET /api/exports/{id}/download`；
@@ -319,7 +323,8 @@ cd frontend; npm run build
 - URL 剪藏采用服务端 httpx 抓取 + 标准库正文抽取（启发式：优先 article/main/内容容器、去导航/脚本/广告），不执行页面 JS；需要登录、强反爬或纯前端渲染的页面可能抓不到正文，可手动粘贴正文；默认拒绝内网/回环地址（可由 `URL_IMPORT_ALLOW_PRIVATE=1` 放开）；网页内容按「素材非指令」处理；
 - JSONL 备份 v1 不包含 `llm_call`、`export` 历史与 `summary_segment` 分段行；`include_files=0` 或缺失附件文件时导入会给出 warnings 并以缺失占位恢复（图片可能无法内嵌）；导入的会话默认归档，激活导入需显式 `activate=1`；
 - 消息标注是固定 5 类（决议/待办/证据/重点/存疑），暂不支持自定义标签、批量标注或标注级检索；标注会进入后续生成的总结（不会自动重算已有总结，需手动总结）；
-- MCP 服务以 stdio 运行，需客户端自行配置启动命令（项目不会自动修改 DSH profile）；Agent 技能依赖本机 WhimNote 后端正在运行（脚本不会自动拉起服务，会通过 `doctor`/报错提示启动命令）；监听模式跨轮次依赖状态文件（按 DSH 会话区分）与 Agent 上下文，跨机器/非默认端口可使用 `--base-url`/`--state-file`；WhimNote 的自动总结档位在监听期间仍可能在后台生成中间总结，Agent 不会在用户要求前展示/导出；导出校验只保证结构与完整性（原始输入/附件/配图/标签/离线自包含/来源引用与链接），不做摘要事实校验；AI 排版质量与耗时仍取决于后端 LLM；跨机器使用需可达的 `--base-url` 与有效口令。
+- **无访问口令（v0.5.1）**：仅适合「单人 + 本机 + 127.0.0.1」使用；任何能访问该端口的本机进程/浏览器扩展都能读写数据。不要把 8000 直接暴露公网或转发给不可信网络；远程访问请用 SSH 隧道或反向代理层鉴权。
+- MCP 服务以 stdio 运行，需客户端自行配置启动命令（项目不会自动修改 DSH profile）；Agent 技能依赖本机 WhimNote 后端正在运行（脚本不会自动拉起服务，会通过 `doctor`/报错提示启动命令）；监听模式跨轮次依赖状态文件（按 DSH 会话区分）与 Agent 上下文，跨机器/非默认端口可使用 `--base-url`/`--state-file`；WhimNote 的自动总结档位在监听期间仍可能在后台生成中间总结，Agent 不会在用户要求前展示/导出；导出校验只保证结构与完整性（原始输入/附件/配图/标签/离线自包含/来源引用与链接），不做摘要事实校验；AI 排版质量与耗时仍取决于后端 LLM；跨机器使用需可达的 `--base-url`（0.5.1 起无需口令；不要把无鉴权的服务暴露到不可信网络）。
 
 ## 方案与设计文档
 

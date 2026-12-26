@@ -37,7 +37,7 @@
 
 ## 依赖的 WhimNote API
 
-脚本只使用本机 WhimNote 的公开 HTTP API（`/api`，Bearer 或 query token；脚本用 Bearer，不落盘 token）。除标注外均为 0.5.0+ 接口：
+脚本只使用本机 WhimNote 的公开 HTTP API（`/api`）；**v0.5.1 起免鉴权**，脚本默认不发送任何 Authorization/query token；仅兼容旧版后端时若显式提供 `WHIMNOTE_TOKEN`（或旧 `.env` 的 `APP_ACCESS_TOKEN`）才带 Bearer，不落盘 token。除标注外均为 0.5.0+ 接口：
 
 | 用途 | 接口 |
 |---|---|
@@ -101,7 +101,7 @@
 
 - `GET /api/events?session_id=&since_id=`：SSE（`text/event-stream`，支持 `Last-Event-ID`/`since_id` 回放，内存环形缓冲约 500 条）；事件结构 `{id, type, session_id, ts, data}`，SSE 帧带 `id:`、`event: <type>`、`data: <json>`；类型包括 `session_created`、`session_updated`、`session_archived`、`message_created`、`labels_updated`、`summary_started`、`summary_progress`、`job_retry`、`summary_ready`、`summary_failed`、`image_ready`、`image_failed`、`export_ready`、`ai_layout_ready`。
 - `GET /api/events/recent` 返回 `{events, latest_id}`；CLI `events` 用于 Agent 追赶/调试（可先按会话轮询，再决定是否订阅 SSE）。
-- `GET /api/diagnostics` 返回 `{version, generated_at, ok, checks[{name,ok,severity,message,hint?}], warnings, runtime, config}`，不含口令/API Key 明文；`doctor` 合并其 `checks`/`warnings` 与失败项的提示，并对 `runtime`/`config` 再做一次敏感字段脱敏。
+- `GET /api/diagnostics` 返回 `{version, generated_at, ok, checks[{name,ok,severity,message,hint?}], warnings, runtime, config}`，不含 API Key 明文；**v0.5.1 起免口令，`checks` 不再包含 `access_token_configured`**（隔离 Mock 下 9 项、真实模式下 8 项）；`doctor` 合并其 `checks`/`warnings` 与失败项的提示，并对 `runtime`/`config` 再做一次敏感字段脱敏。
 
 ## MCP 服务
 
@@ -138,7 +138,7 @@
 ## 隐私与限额
 
 - 所有数据留在本机；WhimNote 的总结/视觉分析/URL 抓取/排版会按配置访问相应服务；导出 HTML 与 JSONL 备份会内嵌原始文字与图片（包括截图），分享前需提醒敏感信息；
-- 脚本不打印 token/API Key；`doctor` 只显示口令来源并脱敏诊断字段；MCP 日志不输出参数正文与口令；
+- 脚本不打印 API Key；`doctor` 在 v0.5.1+ 下无需口令（`token_source: not_required`），若为兼容旧后端显式设置了 token 也会脱敏且不打印；MCP 日志不输出参数正文与密钥；
 - 图片上传受 WhimNote `limits.max_upload_mb`（默认 50MB）限制；图片能力未开启时脚本会在创建会话前报错；URL 剪藏受 `URL_IMPORT_MAX_CHARS`/`URL_IMPORT_MAX_MB` 等限制；JSONL 导入受 `IMPORT_MAX_MB`（默认 200MB）限制；
 - 单条纯文本消息在 WhimNote 上限 200,000 字符；脚本按 ≤4000 字符切块并最多 120 条记录（超出时合并），保留全部输入；监听模式不拆分单条消息；
 - 记录不足 WhimNote `summary.min_records`（默认 3）时不会生成总结；脚本不会伪造记录来绕过门槛。

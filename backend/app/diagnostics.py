@@ -52,14 +52,7 @@ def build_diagnostics() -> dict[str, Any]:
         if not ok and severity in ("error", "warn"):
             warnings.append(message or name)
 
-    token_ok = bool(settings.access_token) and not _looks_placeholder(settings.access_token)
-    add(
-        "access_token_configured",
-        token_ok,
-        message="APP_ACCESS_TOKEN 已配置" if token_ok else "访问口令未配置或仍是占位符（change-me）",
-        hint="在 .env 或环境变量中设置随机 APP_ACCESS_TOKEN。" if not token_ok else "",
-    )
-
+    # v0.5.1 起移除访问口令；诊断不再检查 APP_ACCESS_TOKEN。
     configured_or_mock = llm.configured or llm.mock
     add(
         "llm_configured",

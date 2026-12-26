@@ -13,7 +13,6 @@ interface TopBarProps {
   onCreate: () => void;
   onOpenHistory: () => void;
   onOpenSettings: () => void;
-  onLogout: () => void;
 }
 
 export function TopBar({
@@ -24,7 +23,6 @@ export function TopBar({
   onCreate,
   onOpenHistory,
   onOpenSettings,
-  onLogout,
 }: TopBarProps) {
   const status = sessionStatusMeta(session?.status);
   const hasActive = activeSession !== null;
@@ -91,10 +89,6 @@ export function TopBar({
           <Icon name="history" size={15} />
           历史会话
           {historyCount > 0 && <span className="count-pill">{historyCount}</span>}
-        </button>
-        <button type="button" className="btn btn-ghost" onClick={onLogout}>
-          <Icon name="logout" size={15} />
-          退出
         </button>
       </div>
     </header>

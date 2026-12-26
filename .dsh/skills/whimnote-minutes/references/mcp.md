@@ -20,10 +20,10 @@ python "<skill-dir>\scripts\mcp_server.py" \
 | `--root PATH` | WhimNote 仓库路径，透传 `--root`；缺省由 CLI 从脚本位置/当前目录自动探测 |
 | `--env-file PATH` | 指定 `.env`（透传） |
 | `--state-file PATH` | 本 MCP 服务进程的监听状态文件（默认 `~/.dsh/whimnote-minutes/mcp-listening.json`；也可用 `WHIMNOTE_LISTEN_STATE`） |
-| `--debug` | 在 stderr 输出更详细的内部错误堆栈/日志（仍不打印参数正文或口令） |
+| `--debug` | 在 stderr 输出更详细的内部错误堆栈/日志（仍不打印参数正文或密钥） |
 | `--help` / `--version` | 帮助 / 版本（`whimnote-minutes-mcp 0.3.0`） |
 
-环境变量：`WHIMNOTE_TOKEN`（优先）或仓库 `.env` 的 `APP_ACCESS_TOKEN`、`WHIMNOTE_URL`、`WHIMNOTE_ROOT`、`WHIMNOTE_LISTEN_STATE`；子进程继承当前环境并强制 `PYTHONIOENCODING=utf-8`、`PYTHONUTF8=1`。**不要**把 token 写进命令参数。
+环境变量：`WHIMNOTE_URL`、`WHIMNOTE_ROOT`、`WHIMNOTE_LISTEN_STATE`；**v0.5.1 起无需 token**（脚本不带 Authorization）。仅连旧版后端时可选 `WHIMNOTE_TOKEN` 或旧 `.env` 的 `APP_ACCESS_TOKEN`。子进程继承当前环境并强制 `PYTHONIOENCODING=utf-8`、`PYTHONUTF8=1`。**不要**把 token 写进命令参数。
 
 ## 握手与协议消息
 
@@ -112,30 +112,29 @@ python "<skill-dir>\scripts\mcp_server.py" \
         "--base-url", "http://127.0.0.1:8000"
       ],
       "env": {
-        "WHIMNOTE_URL": "http://127.0.0.1:8000",
-        "WHIMNOTE_TOKEN": "<与 WhimNote .env 的 APP_ACCESS_TOKEN 相同>"
+        "WHIMNOTE_URL": "http://127.0.0.1:8000"
       }
     }
   }
 }
 ```
 
-- 用真实路径替换 `<skill-dir>`；如仓库 `.env` 可被自动探测（脚本位于仓库 `.dsh/skills/...` 时默认即可），可省略 `--root`/`WHIMNOTE_TOKEN`，只保留 `--base-url`（若服务不在默认 8000）。
+- 用真实路径替换 `<skill-dir>`；如仓库 `.env` 可被自动探测（脚本位于仓库 `.dsh/skills/...` 时默认即可），可省略 `--root`，只保留 `--base-url`（若服务不在默认 8000）。**v0.5.1 起无需任何 token 环境变量**。
 - Windows 若 `python` 不在宿主 PATH，把 `command` 写成绝对路径（如 `D:\project\gitcode\WhimNote\.venv\Scripts\python.exe`）。
 - 多个 MCP 客户端需要独立监听时，各自用不同的 `--state-file`；若希望同一客户端多实例共享监听，指向同一文件即可。
 
 ### DSH（DeepSeek Harness）
 
-- 在 DSH 当前版本中，最直接的方式仍是 `skill` 工具加载本技能后用 CLI 流程（见 `SKILL.md`）；DSH 若通过 MCP 连接/插件提供 stdio MCP 配置，按上面同一组字段填写：**command** = Python 解释器，**args** = `[<skill-dir>/scripts/mcp_server.py, "--root", <repo>]`（可选 `--base-url`），**env** = `WHIMNOTE_TOKEN`（或依赖仓库 `.env`）。
-- 不要把口令写进共享配置文件；优先用环境变量或本机 `.env`。DSH 的 MCP 工具命名/开关由宿主配置决定，服务端声明的工具名始终为 `whimnote_*`。
+- 在 DSH 当前版本中，最直接的方式仍是 `skill` 工具加载本技能后用 CLI 流程（见 `SKILL.md`）；DSH 若通过 MCP 连接/插件提供 stdio MCP 配置，按上面同一组字段填写：**command** = Python 解释器，**args** = `[<skill-dir>/scripts/mcp_server.py, "--root", <repo>]`（可选 `--base-url`）；**env** 仅需 `WHIMNOTE_URL`（可选）——v0.5.1 起无需 token；旧后端兼容时才设 `WHIMNOTE_TOKEN`。
+- 不要把密钥/旧版 token 写进共享配置文件。DSH 的 MCP 工具命名/开关由宿主配置决定，服务端声明的工具名始终为 `whimnote_*`。
 
 ### 环境变量方式（任何客户端）
 
 ```powershell
 $env:WHIMNOTE_ROOT = 'D:\project\gitcode\WhimNote'
 $env:WHIMNOTE_URL = 'http://127.0.0.1:8000'
-# 通常不用设 WHIMNOTE_TOKEN：脚本会读取仓库 .env 的 APP_ACCESS_TOKEN
-# 需要覆盖口令时再设置（不要写进日志/仓库）
+# v0.5.1 起免口令：无需任何 token 环境变量
+# 仅当仍连接 0.5.0 及更早后端时，才设置可选的 WHIMNOTE_TOKEN（不要写进日志/仓库）
 python "D:\project\gitcode\WhimNote\.dsh\skills\whimnote-minutes\scripts\mcp_server.py"
 ```
 
@@ -144,7 +143,7 @@ python "D:\project\gitcode\WhimNote\.dsh\skills\whimnote-minutes\scripts\mcp_ser
 纯标准库探针：启动服务、发送 initialize / notifications/initialized / ping / tools/list、未知方法（期望 `-32601`）、缺参（期望 `-32602`）、未知工具（期望 `-32602`）；默认**不调用 WhimNote 后端**。
 
 ```powershell
-# 仅协议与工具清单（不需要后端/口令）
+# 仅协议与工具清单（不需要后端）
 python "<skill-dir>\examples\mcp_probe.py"
 # 调一个工具（无参数）
 python "<skill-dir>\examples\mcp_probe.py" --call whimnote_doctor --base-url "http://127.0.0.1:8000"

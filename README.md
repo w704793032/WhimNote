@@ -330,5 +330,6 @@ cd frontend; npm run build
 
 - [初步项目方案](docs/00-项目初步方案.md)
 - [v0.5 实现计划与 API 契约](docs/v05-实现计划.md)
+- [个人助理化转型方案（v0.6 草案）](docs/v06-个人助理方案草案.md)
 - [竞品与差异化调研](docs/research/market-scan.md)
 - [数据模型 / API / 流水线细化](docs/research/design-notes.md)

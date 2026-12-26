@@ -5,9 +5,13 @@ import type {
   ImageUsageMode,
   ChatMessage,
   CreateSessionPayload,
+  CreateSessionResponse,
+  Diagnostics,
   DocumentPreview,
   ExportFile,
   HealthInfo,
+  JsonlImportOptions,
+  JsonlImportResult,
   LlmSettings,
   LlmSettingsUpdate,
   LlmTestResult,
@@ -20,7 +24,14 @@ import type {
   SessionListResponse,
   UpdateSessionPayload,
   UploadAttachment,
+  UrlImportPayload,
+  UrlImportResult,
 } from './types';
+import {
+  subscribeEvents as subscribeEventsRaw,
+  type EventStreamHandle,
+  type EventStreamOptions,
+} from './lib/events';
 
 const API_BASE = '/api';
 export const TOKEN_STORAGE_KEY = 'whimnote_token';
@@ -79,10 +90,18 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
+function triggerUnauthorized(): void {
+  clearStoredToken();
+  unauthorizedHandler?.();
+}
+
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   json?: unknown;
   form?: FormData;
+  /** 直接发送文本请求体（JSONL 导入等）。 */
+  textBody?: string;
+  contentType?: string;
   auth?: boolean;
   token?: string | null;
   blob?: boolean;
@@ -121,6 +140,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   } else if (json !== undefined) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(json);
+  } else if (options.textBody !== undefined) {
+    headers['Content-Type'] = options.contentType ?? 'text/plain; charset=utf-8';
+    body = options.textBody;
   }
 
   let response: Response;
@@ -136,8 +158,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   if (!response.ok) {
     if (response.status === 401) {
-      clearStoredToken();
-      unauthorizedHandler?.();
+      triggerUnauthorized();
       throw new ApiError('口令无效或已失效，请重新输入。', 401, 'unauthorized');
     }
     const parsed = await readError(response);
@@ -242,8 +263,8 @@ export const api = {
     return request<AppConfig>('/config');
   },
 
-  createSession(payload: CreateSessionPayload = {}): Promise<{ session: Session }> {
-    return request<{ session: Session }>('/sessions', {
+  createSession(payload: CreateSessionPayload = {}): Promise<CreateSessionResponse> {
+    return request<CreateSessionResponse>('/sessions', {
       method: 'POST',
       json: payload,
     });
@@ -331,16 +352,75 @@ export const api = {
     if (sessionId) params.set('session_id', sessionId);
     return request<MessageListResponse>(`/messages?${params.toString()}`);
   },
+
+  setMessageLabels(messageId: string, labels: string[]): Promise<{ message: ChatMessage }> {
+    return request<{ message: ChatMessage }>(`/messages/${encodeURIComponent(messageId)}/labels`, {
+      method: 'PUT',
+      json: { labels },
+    });
+  },
+
+  importUrl(payload: UrlImportPayload): Promise<UrlImportResult> {
+    return request<UrlImportResult>('/import/url', {
+      method: 'POST',
+      json: {
+        url: payload.url,
+        session_id: payload.session_id ?? null,
+        title: payload.title ?? null,
+      },
+    });
+  },
+
+  getDiagnostics(): Promise<Diagnostics> {
+    return request<Diagnostics>('/diagnostics');
+  },
+
+  /** 下载会话 JSONL 备份（含附件）并触发浏览器保存，返回实际使用的文件名。 */
+  downloadSessionJsonl(sessionId: string, includeFiles = true): Promise<string> {
+    const params = new URLSearchParams();
+    params.set('include_files', includeFiles ? '1' : '0');
+    return fetchBlobUrl(
+      resolveApiUrl(
+        `/sessions/${encodeURIComponent(sessionId)}/export/jsonl?${params.toString()}`,
+      ),
+      'whimnote-会话备份.jsonl',
+    );
+  },
+
+  /** 导入 JSONL 会话备份（默认导入为归档会话；不自动切换当前会话）。 */
+  importSessionJsonl(
+    text: string,
+    options: JsonlImportOptions = {},
+  ): Promise<JsonlImportResult> {
+    const params = new URLSearchParams();
+    params.set('activate', options.activate ? '1' : '0');
+    params.set('archive_current', options.archiveCurrent ? '1' : '0');
+    return request<JsonlImportResult>(`/sessions/import?${params.toString()}`, {
+      method: 'POST',
+      textBody: text,
+      contentType: 'application/x-ndjson',
+    });
+  },
+
+  /** 应用级 SSE 事件订阅（自动重连 / 续传；401 走既有 unauthorized 处理）。 */
+  subscribeEvents(options: EventStreamSubscribeOptions): EventStreamHandle {
+    return subscribeEventsRaw({
+      ...options,
+      getToken: () => accessToken,
+      onUnauthorized: triggerUnauthorized,
+    });
+  },
 };
 
-/** 带鉴权下载导出文件并触发浏览器保存，返回实际使用的文件名。 */
-export async function downloadExportFile(file: ExportFile): Promise<string> {
-  const url = resolveApiUrl(
-    file.download_url && file.download_url.trim()
-      ? file.download_url
-      : `/exports/${encodeURIComponent(String(file.id))}/download`,
-  );
+export type EventStreamSubscribeOptions = Omit<
+  EventStreamOptions,
+  'getToken' | 'onUnauthorized'
+>;
 
+const DEFAULT_DOWNLOAD_FILENAME = 'whimnote-纪要.md';
+
+/** 带 Bearer 拉取 blob 并触发保存；集中处理 401 与错误消息。 */
+async function fetchBlobUrl(url: string, fallbackName: string): Promise<string> {
   let response: Response;
   try {
     response = await fetch(url, { headers: authHeader() });
@@ -350,8 +430,7 @@ export async function downloadExportFile(file: ExportFile): Promise<string> {
 
   if (!response.ok) {
     if (response.status === 401) {
-      clearStoredToken();
-      unauthorizedHandler?.();
+      triggerUnauthorized();
       throw new ApiError('口令无效或已失效，请重新输入。', 401, 'unauthorized');
     }
     const parsed = await readError(response);
@@ -361,10 +440,20 @@ export async function downloadExportFile(file: ExportFile): Promise<string> {
   const blob = await response.blob();
   const filename =
     parseFilenameFromDisposition(response.headers.get('content-disposition')) ||
-    file.filename ||
-    'whimnote-纪要.md';
+    fallbackName ||
+    DEFAULT_DOWNLOAD_FILENAME;
   triggerDownload(blob, filename);
   return filename;
+}
+
+/** 带鉴权下载导出文件并触发浏览器保存，返回实际使用的文件名。 */
+export async function downloadExportFile(file: ExportFile): Promise<string> {
+  const url = resolveApiUrl(
+    file.download_url && file.download_url.trim()
+      ? file.download_url
+      : `/exports/${encodeURIComponent(String(file.id))}/download`,
+  );
+  return fetchBlobUrl(url, file.filename || DEFAULT_DOWNLOAD_FILENAME);
 }
 
 export function sortMessagesForDisplay(items: ChatMessage[]): ChatMessage[] {

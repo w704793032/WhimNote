@@ -4,7 +4,7 @@ import random
 import sqlite3
 from typing import Any
 
-from . import images, summarize
+from . import events, images, summarize
 from .config import get_settings
 from .db import next_ulid, now, read_conn, write_tx
 
@@ -218,20 +218,129 @@ def _finish_job(job_id: str, status: str, error: str | None = None) -> None:
         )
 
 
-def _fail_job(job: dict[str, Any], error: str) -> None:
+def _error_type(exc: Exception | str) -> str:
+    return str(getattr(exc, "error_type", "") or "unknown")
+
+
+def _publish_job_success(job: dict[str, Any]) -> None:
+    payload = _json_loads(job["payload_json"])
+    session_id = payload.get("session_id")
+    if job["type"] == "rolling_summary" and session_id:
+        with read_conn() as conn:
+            session = _session(conn, session_id)
+            artifact = None
+            if session is not None and session["head_artifact_id"]:
+                artifact = conn.execute(
+                    "SELECT * FROM summary_artifact WHERE id = ?",
+                    (session["head_artifact_id"],),
+                ).fetchone()
+            meta = _json_loads(artifact["meta_json"]) if artifact is not None and "meta_json" in artifact.keys() else {}
+        events.publish(
+            "summary_ready",
+            session_id=session_id,
+            data={
+                "session_id": session_id,
+                "job_id": job["id"],
+                "artifact_id": artifact["id"] if artifact is not None else None,
+                "version": int(artifact["version"] or 0) if artifact is not None else 0,
+                "head_seq": int(session["head_seq"] or 0) if session is not None else 0,
+                "covered_from_seq": artifact["covered_from_seq"] if artifact is not None else None,
+                "covered_to_seq": artifact["covered_to_seq"] if artifact is not None else None,
+                "mode": meta.get("mode") if isinstance(meta, dict) else None,
+                "segments": meta.get("segments") if isinstance(meta, dict) else None,
+            },
+        )
+    elif job["type"] == "analyze_image":
+        attachment_id = payload.get("attachment_id")
+        if not attachment_id:
+            return
+        with read_conn() as conn:
+            row = conn.execute("SELECT * FROM attachment WHERE id = ?", (attachment_id,)).fetchone()
+        if row is None:
+            return
+        event_name = "image_ready" if row["vision_status"] == "ready" else "image_failed"
+        events.publish(
+            event_name,
+            session_id=session_id,
+            data={
+                "attachment_id": attachment_id,
+                "message_id": payload.get("message_id"),
+                "session_id": session_id,
+                "filename": row["orig_name"],
+                "caption": row["caption"],
+                "resolved_role": row["resolved_role"],
+                "vision_status": row["vision_status"],
+            },
+        )
+
+
+def _fail_job(job: dict[str, Any], error: Exception | str) -> None:
     attempts = int(job["attempts"] or 1)
     max_attempts = int(job["max_attempts"] or 5)
-    detail = error[:800]
-    if attempts >= max_attempts:
+    detail = str(error)[:800]
+    error_type = _error_type(error)
+    payload = _json_loads(job["payload_json"])
+    session_id = payload.get("session_id")
+    # 配置/鉴权类错误重试无意义，直接终止；其他错误按次数退避重试。
+    fatal = error_type in ("config", "auth", "bad_request")
+    if fatal or attempts >= max_attempts:
         _finish_job(job["id"], "dead", detail)
+        if job["type"] == "rolling_summary" and session_id:
+            events.publish(
+                "summary_failed",
+                session_id=session_id,
+                data={
+                    "session_id": session_id,
+                    "job_id": job["id"],
+                    "attempts": attempts,
+                    "max_attempts": max_attempts,
+                    "error_type": error_type,
+                    "message": detail,
+                    "fatal": fatal,
+                },
+            )
+        elif job["type"] == "analyze_image":
+            events.publish(
+                "image_failed",
+                session_id=session_id,
+                data={
+                    "attachment_id": payload.get("attachment_id"),
+                    "message_id": payload.get("message_id"),
+                    "session_id": session_id,
+                    "error_type": error_type,
+                    "message": detail,
+                },
+            )
+        else:
+            events.publish(
+                "job_failed",
+                session_id=session_id,
+                data={"job_id": job["id"], "job_type": job["type"], "error_type": error_type, "message": detail},
+            )
         return
     delay = min(10 * (2 ** max(attempts - 1, 0)), 300) + random.randint(0, 5)
+    scheduled_at = now() + delay
     with write_tx() as conn:
         conn.execute(
             "UPDATE job SET status = 'queued', scheduled_at = ?, attempts = ?, last_error = ?, updated_at = ? "
             "WHERE id = ?",
-            (now() + delay, attempts, detail, now(), job["id"]),
+            (scheduled_at, attempts, detail, now(), job["id"]),
         )
+    events.publish(
+        "job_retry",
+        session_id=session_id,
+        data={
+            "job_id": job["id"],
+            "job_type": job["type"],
+            "session_id": session_id,
+            "attempt": attempts,
+            "max_attempts": max_attempts,
+            "delay_seconds": delay,
+            "scheduled_at": scheduled_at,
+            "error_type": error_type,
+            "message": detail,
+        },
+    )
 
 
 async def _handle_job(job: dict[str, Any]) -> None:
@@ -266,9 +375,23 @@ async def worker_loop(stop_event: asyncio.Event) -> None:
             except asyncio.TimeoutError:
                 pass
             continue
+        payload = _json_loads(job["payload_json"])
+        if job["type"] == "rolling_summary":
+            events.publish(
+                "summary_started",
+                session_id=payload.get("session_id"),
+                data={
+                    "session_id": payload.get("session_id"),
+                    "job_id": job["id"],
+                    "attempt": int(job["attempts"] or 1),
+                    "max_attempts": int(job["max_attempts"] or 5),
+                    "refresh_all": bool(payload.get("refresh_all")),
+                },
+            )
         try:
             await _handle_job(job)
         except Exception as exc:  # noqa: BLE001 - 任务失败需要记录并重试
-            _fail_job(job, str(exc))
+            _fail_job(job, exc)
         else:
             _finish_job(job["id"], "succeeded")
+            _publish_job_success(job)

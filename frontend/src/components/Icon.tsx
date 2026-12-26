@@ -21,7 +21,11 @@ export type IconName =
   | 'edit'
   | 'clock'
   | 'settings'
-  | 'note';
+  | 'note'
+  | 'link'
+  | 'tag'
+  | 'upload'
+  | 'shield';
 
 const ICONS: Record<IconName, ReactNode> = {
   sparkle: (
@@ -136,6 +140,31 @@ const ICONS: Record<IconName, ReactNode> = {
       <path d="M14 3.4H7.1A1.6 1.6 0 0 0 5.5 5v14a1.6 1.6 0 0 0 1.6 1.6h9.8a1.6 1.6 0 0 0 1.6-1.6V7.9z" />
       <path d="M14 3.4v4.5H18.5" />
       <path d="M8.8 11.6h6.4M8.8 15.1h6.4" />
+    </>
+  ),
+  link: (
+    <>
+      <path d="M10.2 13.8a4.2 4.2 0 0 0 5.9 0l2.6-2.6a4.2 4.2 0 0 0-5.9-5.9l-1.3 1.3" />
+      <path d="M13.8 10.2a4.2 4.2 0 0 0-5.9 0l-2.6 2.6a4.2 4.2 0 0 0 5.9 5.9l1.3-1.3" />
+    </>
+  ),
+  tag: (
+    <>
+      <path d="M20.2 13.3l-6.9 6.9a1.7 1.7 0 0 1-2.4 0L3.6 13V3.8h9.2l7.4 7.1a1.7 1.7 0 0 1 0 2.4z" />
+      <circle cx="8.2" cy="8.2" r="1.3" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M12 15V5" />
+      <path d="M7.4 9.4L12 4.8l4.6 4.6" />
+      <path d="M5 19.5h14" />
+    </>
+  ),
+  shield: (
+    <>
+      <path d="M12 3.2l7.2 2.8v5.4c0 4.4-2.9 7.7-7.2 9.4-4.3-1.7-7.2-5-7.2-9.4V6z" />
+      <path d="M8.7 12l2.2 2.2 4.3-4.4" />
     </>
   ),
 };

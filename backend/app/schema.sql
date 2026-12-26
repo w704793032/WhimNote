@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS capture_session (
     owner_id TEXT NOT NULL REFERENCES owner(id),
     title TEXT NOT NULL DEFAULT '未命名纪要',
     context_text TEXT NOT NULL DEFAULT '',   -- 背景 / 主题，用于引导总结
+    continued_from TEXT NOT NULL DEFAULT '',  -- 继承自哪一场纪要（checkpoint 续接）
     status TEXT NOT NULL DEFAULT 'active'
         CHECK (status IN ('active', 'archived', 'discarded')),
     started_at INTEGER NOT NULL,
@@ -51,6 +52,8 @@ CREATE TABLE IF NOT EXISTS message (
     kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'attachment', 'mixed')),
     text TEXT NOT NULL DEFAULT '',
     derived_text TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',     -- URL 剪藏的原始链接（普通消息为空）
+    source_title TEXT NOT NULL DEFAULT '',   -- URL 剪藏的标题
     status TEXT NOT NULL DEFAULT 'ready' CHECK (status IN ('pending', 'ready', 'failed', 'deleted')),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -127,6 +130,8 @@ CREATE TABLE IF NOT EXISTS summary_artifact (
     content_json TEXT NOT NULL DEFAULT '{}',
     md TEXT NOT NULL DEFAULT '',
     source_refs_json TEXT NOT NULL DEFAULT '[]',
+    anchors_json TEXT NOT NULL DEFAULT '[]',
+    meta_json TEXT NOT NULL DEFAULT '{}',
     prompt_version TEXT,
     model TEXT,
     created_at INTEGER NOT NULL,
@@ -195,6 +200,46 @@ CREATE TABLE IF NOT EXISTS llm_call (
     latency_ms INTEGER,
     status TEXT NOT NULL DEFAULT 'ok',
     error TEXT,
+    error_type TEXT,
+    prompt_version TEXT,
+    attempts INTEGER,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS message_label (
+    message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (message_id, label)
+);
+
+CREATE TABLE IF NOT EXISTS summary_segment (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES owner(id),
+    session_id TEXT NOT NULL REFERENCES capture_session(id) ON DELETE CASCADE,
+    artifact_id TEXT REFERENCES summary_artifact(id) ON DELETE SET NULL,
+    level INTEGER NOT NULL DEFAULT 1,
+    ordinal INTEGER NOT NULL DEFAULT 0,
+    from_seq INTEGER,
+    to_seq INTEGER,
+    content_json TEXT NOT NULL DEFAULT '{}',
+    md TEXT NOT NULL DEFAULT '',
+    model TEXT,
+    prompt_version TEXT,
+    tokens_in INTEGER,
+    tokens_out INTEGER,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_checkpoint (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES owner(id),
+    session_id TEXT NOT NULL REFERENCES capture_session(id) ON DELETE CASCADE,
+    covered_to_seq INTEGER NOT NULL DEFAULT 0,
+    content_json TEXT NOT NULL DEFAULT '{}',
+    md TEXT NOT NULL DEFAULT '',
+    model TEXT,
+    prompt_version TEXT,
     created_at INTEGER NOT NULL
 );
 
@@ -212,3 +257,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_job_dedupe_live
     ON job(owner_id, type, dedupe_key) WHERE status IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS ix_job_pick ON job(status, scheduled_at) WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS ix_export_target ON export(target_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_message_label_message ON message_label(message_id);
+CREATE INDEX IF NOT EXISTS ix_segment_session ON summary_segment(session_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_segment_artifact ON summary_segment(artifact_id);
+CREATE INDEX IF NOT EXISTS ix_checkpoint_session ON session_checkpoint(session_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_session_continued_from ON capture_session(continued_from);

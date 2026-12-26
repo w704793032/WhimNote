@@ -5,6 +5,9 @@ from typing import Any
 from .db import now, read_conn, write_tx
 from .llm import LLMError, chat_json
 
+IMAGE_PROMPT_VERSION = "image-v1"
+CAPTION_PROMPT_VERSION = "caption-v1"
+
 _IMAGE_SYSTEM = """你是会议纪要的图片整理助手。请描述这张图片，并判断它更适合作为「内容来源」还是「纪要插图」。
 
 - 内容来源：图片里有需要纳入纪要的文字、数据、图表、白板、文档截图、界面截图等；
@@ -176,7 +179,10 @@ async def _caption_only(row: Any, context: str) -> str:
     data_url = f"data:{mime};base64,{encoded}"
     payload = {"filename": row["orig_name"], "context": context}
     try:
-        raw = await chat_json("caption_image", _CAPTION_SYSTEM, payload, tier="fast", image_data_url=data_url)
+        raw = await chat_json(
+            "caption_image", _CAPTION_SYSTEM, payload, tier="fast", image_data_url=data_url,
+            prompt_version=CAPTION_PROMPT_VERSION,
+        )
     except (LLMError, Exception):  # noqa: BLE001 - 图注失败不阻塞导出/使用
         return _fallback_caption("", context)
     caption = _as_text((raw or {}).get("caption"))[:80]
@@ -233,7 +239,10 @@ async def analyze_attachment(attachment_id: str, message_id: str | None = None,
         "task": "描述图片内容、提取可读文字、生成图注并建议用途（用户明确选择的用途优先）",
     }
     try:
-        raw = await chat_json("analyze_image", _IMAGE_SYSTEM, payload, tier="fast", image_data_url=data_url)
+        raw = await chat_json(
+            "analyze_image", _IMAGE_SYSTEM, payload, tier="fast", image_data_url=data_url,
+            prompt_version=IMAGE_PROMPT_VERSION,
+        )
         content = _normalize(raw)
     except LLMError:
         _mark_failed(attachment_id)

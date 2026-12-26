@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
-import type { LlmSettings, LlmSettingsUpdate, LlmTestResult, NotifyFn } from '../types';
+import type {
+  DiagnosticCheck,
+  Diagnostics,
+  LlmSettings,
+  LlmSettingsUpdate,
+  LlmTestResult,
+  NotifyFn,
+} from '../types';
 import { Icon } from './Icon';
 import { Modal, Spinner } from './common';
 
@@ -20,6 +27,8 @@ const FALLBACK_SETTINGS: LlmSettings = {
   mock: false,
   supports_images: false,
   min_summary_records: 3,
+  context_window: 64000,
+  summary_preference: '',
 };
 
 function testResultText(result: LlmTestResult): string {
@@ -30,6 +39,21 @@ function testResultText(result: LlmTestResult): string {
     parts.push(Math.round(result.latency_ms) + ' ms');
   }
   return parts.join(' · ');
+}
+
+type DiagnosticTone = 'ok' | 'warn' | 'error';
+
+const DIAGNOSTIC_TONE_TEXT: Record<DiagnosticTone, string> = {
+  ok: '正常',
+  warn: '注意',
+  error: '错误',
+};
+
+function diagnosticTone(check: DiagnosticCheck): DiagnosticTone {
+  if (check.ok) return 'ok';
+  const severity = String(check.severity ?? '').toLowerCase();
+  if (severity === 'warn' || severity === 'warning' || severity === 'info') return 'warn';
+  return 'error';
 }
 
 export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettingsModalProps) {
@@ -44,6 +68,11 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
   const [modelStrong, setModelStrong] = useState('');
   const [mock, setMock] = useState(false);
   const [supportsImages, setSupportsImages] = useState(false);
+  const [contextWindow, setContextWindow] = useState('64000');
+  const [summaryPreference, setSummaryPreference] = useState('');
+  const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [diagNonce, setDiagNonce] = useState(0);
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -68,6 +97,8 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
         setModelStrong(loaded.model_strong ?? '');
         setMock(Boolean(loaded.mock));
         setSupportsImages(Boolean(loaded.supports_images));
+        setContextWindow(String(loaded.context_window ?? 64000));
+        setSummaryPreference(loaded.summary_preference ?? '');
       } catch (loadFailure) {
         if (!cancelled) setLoadError(errorMessage(loadFailure));
       } finally {
@@ -79,12 +110,47 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
     };
   }, [open, reloadNonce]);
 
+  // 诊断清单独立加载：失败静默降级（不显示错误、不阻塞设置表单）。
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setDiagnostics(null);
+    setDiagnosticsLoading(true);
+    void (async () => {
+      try {
+        const loaded = await api.getDiagnostics();
+        if (!cancelled) setDiagnostics(loaded);
+      } catch {
+        // 诊断不可用时静默降级。
+      } finally {
+        if (!cancelled) setDiagnosticsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, diagNonce]);
+
   if (!open) return null;
 
   const busy = loading || saving || testing;
 
   const handleSave = async () => {
     if (busy) return;
+    const parsedWindow = Number(contextWindow.trim());
+    if (!Number.isInteger(parsedWindow) || parsedWindow < 1024 || parsedWindow > 1_000_000) {
+      const message = '上下文窗口需为 1024–1,000,000 之间的整数。';
+      setFormError(message);
+      notify(message, 'error');
+      return;
+    }
+    const preference = summaryPreference.trim();
+    if (preference.length > 2000) {
+      const message = '总结偏好最多 2000 字。';
+      setFormError(message);
+      notify(message, 'error');
+      return;
+    }
     setSaving(true);
     setFormError(null);
     setTestResult(null);
@@ -95,6 +161,8 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
         model_strong: modelStrong.trim(),
         mock,
         supports_images: supportsImages,
+        context_window: parsedWindow,
+        summary_preference: preference,
       };
       const trimmedKey = apiKey.trim();
       if (trimmedKey.length > 0) payload.api_key = trimmedKey;
@@ -105,6 +173,8 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
       setModelStrong(saved.model_strong ?? '');
       setMock(Boolean(saved.mock));
       setSupportsImages(Boolean(saved.supports_images));
+      setContextWindow(String(saved.context_window ?? parsedWindow));
+      setSummaryPreference(saved.summary_preference ?? preference);
       setApiKey('');
       notify('大模型配置已保存。', 'success');
       onSaved(saved);
@@ -141,6 +211,10 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
     settings.api_key_masked && settings.api_key_masked.trim()
       ? settings.api_key_masked
       : '****';
+  const diagnosticChecks =
+    diagnostics && Array.isArray(diagnostics.checks) ? diagnostics.checks.filter(Boolean) : [];
+  const diagnosticIssues = diagnosticChecks.filter((check) => !check.ok).length;
+  const diagnosticsOk = Boolean(diagnostics?.ok) && diagnosticIssues === 0;
 
   return (
     <Modal
@@ -291,6 +365,49 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
           </div>
 
           <div className="settings-field">
+            <label className="field-label" htmlFor="llm-context-window">
+              上下文窗口（tokens）
+            </label>
+            <input
+              id="llm-context-window"
+              className="input settings-number-input"
+              type="number"
+              inputMode="numeric"
+              min={1024}
+              max={1000000}
+              step={1}
+              value={contextWindow}
+              disabled={saving}
+              onChange={(event) => setContextWindow(event.target.value)}
+            />
+            <p className="settings-hint">
+              用于估算总结的上下文预算（1024–1,000,000，默认 64000）；超过预算的会话会自动走分层总结。
+            </p>
+          </div>
+
+          <div className="settings-field">
+            <label className="field-label" htmlFor="llm-summary-preference">
+              总结偏好（可选）
+            </label>
+            <textarea
+              id="llm-summary-preference"
+              className="textarea settings-preference"
+              rows={4}
+              maxLength={2000}
+              value={summaryPreference}
+              disabled={saving}
+              placeholder="例如：优先提炼决策与待办，语气简洁；重点关注风险与时间节点。"
+              onChange={(event) => setSummaryPreference(event.target.value)}
+            />
+            <p className="settings-hint">
+              只影响总结的表达方式与关注重点，不会改变 JSON 结构、事实与来源规则；留空即可清除。最多 2000 字。
+              <span className="settings-count">
+                {summaryPreference.length}/2000
+              </span>
+            </p>
+          </div>
+
+          <div className="settings-field">
             <span className="field-label">模型能力</span>
             <div className="capability-options" role="radiogroup" aria-label="模型能力">
               <label className={'capability-option' + (!supportsImages ? ' is-active' : '')}>
@@ -358,6 +475,71 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
           <p className="settings-footnote">
             「测试连接」使用已保存的配置；至少 {settings.min_summary_records || 3} 条记录后才能生成总结。
           </p>
+
+          {(diagnosticsLoading || diagnostics) && (
+            <section className="diagnostics-panel" aria-label="系统诊断">
+              <div className="diagnostics-head">
+                <span className="diagnostics-title">
+                  <Icon name="shield" size={14} />
+                  系统诊断
+                  {diagnostics?.version && (
+                    <span className="diagnostics-version">v{diagnostics.version}</span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm diagnostics-refresh"
+                  onClick={() => setDiagNonce((value) => value + 1)}
+                  disabled={diagnosticsLoading}
+                  title="重新检查系统"
+                >
+                  {diagnosticsLoading ? <Spinner size={12} /> : <Icon name="refresh" size={12} />}
+                  刷新
+                </button>
+              </div>
+              {diagnosticsLoading && !diagnostics ? (
+                <p className="diagnostics-loading">
+                  <Spinner size={13} />
+                  正在检查系统…
+                </p>
+              ) : diagnostics ? (
+                <>
+                  <div className={`diagnostics-overall ${diagnosticsOk ? 'is-ok' : 'is-warn'}`}>
+                    <Icon name={diagnosticsOk ? 'check' : 'alert'} size={13} />
+                    <span>
+                      {diagnosticsOk
+                        ? '系统检查正常'
+                        : diagnosticIssues > 0
+                          ? `有 ${diagnosticIssues} 项需要关注`
+                          : '系统诊断存在提示项'}
+                    </span>
+                  </div>
+                  {diagnosticChecks.length > 0 && (
+                    <ul className="diagnostics-list">
+                      {diagnosticChecks.map((check, index) => {
+                        const tone = diagnosticTone(check);
+                        return (
+                          <li className={`diagnostics-item is-${tone}`} key={`${check.name}-${index}`}>
+                            <span className={`diagnostics-status is-${tone}`}>
+                              <Icon name={tone === 'ok' ? 'check' : 'alert'} size={11} />
+                              {DIAGNOSTIC_TONE_TEXT[tone]}
+                            </span>
+                            <span className="diagnostics-item-text">
+                              <span className="diagnostics-name">{check.name}</span>
+                              {check.message && (
+                                <span className="diagnostics-message">{check.message}</span>
+                              )}
+                              {check.hint && <span className="diagnostics-hint">{check.hint}</span>}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </>
+              ) : null}
+            </section>
+          )}
 
           <button type="submit" className="visually-hidden" tabIndex={-1} aria-hidden="true">
             保存

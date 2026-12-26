@@ -2,7 +2,7 @@
 
 单人使用的「随手记录 → 自动总结 → 长期可检索记忆」本机 Web 服务。
 
-当前进度：**M0 基座 + M1 纪要闭环（v0.4）** 已可运行；长期记忆轨、日摘要、检索问答属 M2/M3。
+当前进度：**M0 基座 + M1 纪要闭环 + 面向长期记忆的 v0.5 增强** 已可运行；长期原子记忆、日摘要、检索问答仍属 M2/M3。
 
 > 本机正在运行：<http://127.0.0.1:8000>（用 `.env` 里的 `APP_ACCESS_TOKEN` 登录）。
 
@@ -42,7 +42,22 @@
 |------|
 | ![正在总结状态](docs/assets/ui-summary-running.png) |
 
-## 已实现（v0.4）
+## 已实现（v0.5）
+
+### v0.5 新增（参考 Sparrow 的六项改进）
+
+- **分层总结（map-reduce）与锚点**：小批次仍直连滚动；当待总结内容超过 token 预算（`SUMMARY_DIRECT_MAX_TOKENS=8000`）时，自动「分段摘要（map）→ 中间归并 → 最终草稿（reduce）」，解决超长会话与单条长文（URL 剪藏 / PDF）的上下文溢出；总结制品记录 `meta`（模式 / 段数 / 调用数 / 预算）、由代码提取的 `anchors`（消息 seq、附件文件名、URL、网页标题、用户标签）与带引文的 `source_refs`；`summary_segment` 保留分段和中间归并结果供审计；
+- **继承上一场（续接要点）**：可为任意有总结的纪要生成结构化「续接要点」（目标 / 约束 / 进展 Done·Doing·Blocked / 关键决议 / 下一步 / 待确认 / 关键上下文）；归档后新建纪要时可选择「继承上一场」，要点自动并入新纪要背景（≤2000 字）并标记 `continued_from`；归档纪要仍不可追加，但上下文可以延续；
+- **SSE 实时事件流**：`GET /api/events` 推送 `summary_started / summary_progress / job_retry / summary_ready / summary_failed / message_created / labels_updated / image_ready / session_* / export_ready / ai_layout_ready` 等事件，支持环形缓冲回放（`Last-Event-ID` / `since_id`）与心跳；前端由事件驱动即时刷新，断线时自动降级到轮询；
+- **模型调用韧性**：429 / 5xx / 超时 / 连接错误按请求做 full-jitter 指数退避重试（默认最多 2 次）；`LLMError` 带结构化 `error_type`（`rate_limit / overload / timeout / network / auth / config / bad_request / invalid_json / empty` 等），任务层对配置/鉴权错误不再无意义重试；`llm_call` 记录 `error_type / prompt_version / attempts`；
+- **URL 剪藏**：输入框「链接」入口粘贴 URL → 服务端抓取可读正文（仅 http/https，默认拒绝内网/回环地址；支持超时、大小、字符上限与截断提示）→ 作为一条记录加入当前纪要或随手记录；原始记录保留来源标题与链接；
+- **PDF / DOCX 正文抽取**：上传 `.pdf`（pypdf，最多 200 页；扫描版会提示暂不支持 OCR）与 `.docx`（标准库解析段落/表格）自动抽取正文，参与总结与原始记录；超限、加密、损坏的原因会显示在附件上；
+- **消息标注**：每条消息可标「决议 / 待办 / 证据 / 重点 / 存疑」，作为高置信提示进入总结 prompt、原始记录与 HTML 导出；随时可改，不改原文；
+- **JSONL 会话备份/恢复**：会话可导出 `whimnote-session v1` JSONL（事件日志：`session` / `attachment`（可选 base64）/ `message`（含 labels、source_url）/ `summary_artifact`（含 anchors/meta/source_refs）/ `checkpoint` / `ai_document`）；导入默认恢复为归档会话（`activate=1` 时遵守单 active 规则）；用于备份、迁移、diff/回放与 Agent 消费；
+- **设置与诊断增强**：模型上下文窗口（`context_window`）、总结偏好（≤2000 字，只影响表达/重点，不改变 JSON 结构、事实与来源规则）、`GET /api/diagnostics`（占位口令/Key、Mock、目录可写、任务 dead、近 24h 模型错误分类、预算）并在设置页展示；提示词外置到 `backend/prompts/*.md` 并带版本（`rolling-v3 / segment-v1 / rollup-v1 / checkpoint-v1 / ai-html-v3`）；
+- **Agent 技能 v0.3.0**：新增 `import-url / label / backup / restore / events / --continue-from` 等 CLI；`verify` 增加 `source_refs_valid` 与 `source_links_preserved`（标准 16 项 / AI 17 项）；新增 MCP stdio 服务（`scripts/mcp_server.py`），支持 MCP 的客户端可原生调用记录、监听、总结、导出、校验、剪藏、标签与备份工具；
+
+### v0.4 基线能力
 
 - 口令登录（单用户，一个 `APP_ACCESS_TOKEN`）；
 - 聊天式收件：文字、多文件上传；**支持直接 Ctrl+V 粘贴剪贴板图片**（进入待发送列表，默认自动判断用途，可改选）；附件按 sha256 落盘，文本类文件自动抽取文本；
@@ -137,11 +152,16 @@ npm run build
 7. 右侧预览可切换「纪要 / 配图 / 原始记录」查看图文与全部原始输入；点「导出 HTML」下载自包含多标签页图文纪要（插图按步骤内嵌，末尾保留全部原始记录）；
 8. 可选：点「AI 排版」让大模型按内容类型重新编排 HTML——弹窗中先完整预览（可重新生成、下载），确认后点「下载 HTML」获取 AI 编排版；同版本会复用缓存；
 9. 想开新一场：点「新建纪要」，确认后当前纪要被归档，新纪要开始记录；
-10. 右上角「设置」修改大模型配置，保存后点「测试连接」验证。
+10. 右上角「设置」修改大模型配置，保存后点「测试连接」验证；设置页还可改「上下文窗口」「总结偏好」，并查看系统诊断（Mock 模式、占位配置、目录可写、任务 dead、模型错误分类等）；
+11. 标注消息：在时间线消息气泡下方点「标注」，选择「决议 / 待办 / 证据 / 重点 / 存疑」；标注会进入后续总结并在原始记录与导出 HTML 中显示；
+12. 收藏链接：点输入框工具栏「链接」，粘贴 URL（可选标题）→ 抓取正文并作为一条记录；抓取失败会提示原因；
+13. 继承上一场：新建纪要弹窗选择「继承上一场（可选）」，会把该纪要的续接要点并入新纪要背景；归档纪要仍只读；
+14. 备份/恢复：在纪要操作区点「备份 JSONL」下载当前会话（含附件）；在「历史会话」抽屉底部「导入 JSONL 备份」可恢复为归档会话；
+15. 等待与重试状态：总结中/分段进度/模型限流自动重试会即时显示在右侧面板（SSE 连接可用时；断线自动降级轮询）。
 
 ## Agent Skill（`whimnote-minutes`）
 
-「记录 → 总结 → 导出」已整理成一个 **Agent 可调用技能**，供 DSH（DeepSeek Harness）等 Agent 通过 `skill` 工具加载，并通过命令行脚本驱动本机 WhimNote 完成全流程。支持两种模式：
+「记录 → 总结 → 导出」已整理成一个 **Agent 可调用技能（v0.3.0）**，供 DSH（DeepSeek Harness）等 Agent 通过 `skill` 工具加载，并通过命令行脚本驱动本机 WhimNote 完成全流程；同一套能力也可通过 **MCP stdio 服务**暴露给任意 MCP 客户端。支持两种模式：
 
 1. **对话监听模式（`listen`）**：用户说「开始记录 / 开始听 / 用技能记录对话」后，Agent 执行 `listen start` 进入监听；之后用户每发一条消息，Agent 用 `listen record` 原样记录并只回极简确认；**直到用户明确说「总结 / 导出 / 停止」**，才用 `listen finish`（或 `listen stop`）收尾，**监听即结束**；之后的消息不再自动记录（需要用户明确说「继续记录 / 补记」才会重新开启）。
 2. **批量整理模式（`run`）**：用户一次性给出一整段笔记/转写/截图时，一次完成「导入记录 → 等图片分析与总结 → 导出 HTML → 校验」；也可用 `record → summarize → export` 分步处理。
@@ -153,6 +173,8 @@ npm run build
 - **Agent 调用方式**：Agent 在技能目录看到 `whimnote-minutes` 后调用 `skill` 工具加载 `SKILL.md`，按协议执行 `<skill-dir>/scripts/whimnote.py`；无需改动 DSH profile 或安装插件；
 - **脚本只依赖 Python 标准库**（3.10+），通过 WhimNote 的本机 HTTP API 操作；不复制总结/排版逻辑，不直接读写数据库；
 - **监听状态**：默认保存在 `~/.dsh/whimnote-minutes/listening-<DSH_SESSION_ID>.json`（也可 `--state-file` / `WHIMNOTE_LISTEN_STATE`），跨轮次记住当前监听会话、标题、计数与隔离/自定义服务地址，不保存 token；上下文被压缩时 Agent 可用 `listen status` 恢复。
+- **v0.3.0 新命令**：`import-url`（剪藏链接）、`label`（按 message-id 或 session-id+seq 设标签）、`checkpoint`（生成/读取续接要点）、`backup` / `restore`（JSONL 备份与恢复）、`events`（SSE 事件追赶）；`listen start`/`run --continue-from <id>` 继承上一场，`--new --archive-current` 归档新建；`doctor` 合并 `/api/diagnostics`；`verify` 新增 `source_refs_valid`（引文 seq/quote 对照）与 `source_links_preserved`（原始记录来源标题与 URL 保留），标准 16 项 / AI 17 项。
+- **MCP 服务**：`scripts/mcp_server.py` 是纯标准库的 MCP stdio 服务（JSON-RPC 2.0 / 协议 2024-11-05），暴露 17 个工具（`whimnote_doctor / sessions / record / summarize / export / verify / import_url / label / backup_jsonl / restore_jsonl / checkpoint / events / listen_start/record/status/finish/stop`）；工具调用复用 CLI 与同一契约，stdout 只输出协议消息；监听状态默认 `~/.dsh/whimnote-minutes/mcp-listening.json`（可 `--state-file` 覆盖）。客户端配置示例见 [references/mcp.md](.dsh/skills/whimnote-minutes/references/mcp.md)，无需改 DSH profile 即可用 `examples/mcp_probe.py` 验证握手。
 
 ### 对话监听示例
 
@@ -177,22 +199,41 @@ $skill = '.dsh\skills\whimnote-minutes\scripts\whimnote.py'
 & $py $skill export --session-id <id> --engine ai --fallback-standard
 ```
 
+```powershell
+# v0.3.0：链接剪藏、标签、续会、备份、事件与 MCP
+& $py $skill import-url --url 'https://example.com/article' --title '待读文章'
+& $py $skill label --session-id <id> --seq 1 --labels decision,key
+& $py $skill checkpoint --session-id <id>
+& $py $skill listen start --new --title '周会（续）' --continue-from <上一场 id> --archive-current
+& $py $skill backup --session-id <id> --out '.\backups\session.jsonl'
+& $py $skill restore --file '.\backups\session.jsonl'          # 默认导入为归档会话
+& $py $skill events --session-id <id> --limit 50
+& $py $skill verify --file '.\whimnote-exports\xxx.html' --session-id <id>   # 16 项（AI 17 项）
+
+# MCP 客户端（stdio）直接运行：
+# python .dsh\skills\whimnote-minutes\scripts\mcp_server.py --base-url http://127.0.0.1:8000
+# 握手/工具探测（标准库，无需额外依赖）：
+& $py '.dsh\skills\whimnote-minutes\examples\mcp_probe.py' --base-url 'http://127.0.0.1:8000' --call whimnote_doctor
+```
+
 ### 关键保证
 
 - **不静默归档**：已有进行中纪要时，`listen start`/`run` 返回 `decision_required`，要求 Agent 询问用户「接着记」还是「归档新建」；只有用户明确同意后才 `--archive-current`；
 - **结束即结束**：`listen finish` 成功或 `listen stop` 后状态为 `active=false`；之后的普通消息（如「补充一条…」）不会被自动记录或自动续听，Agent 应先按普通对话处理/询问是否「继续记录」；
 - **不编造/不改写**：监听模式一条用户消息 = 一条记录，原样保留；批量模式只做自然段落拆分；记录不足 3 条时请用户补充；
-- **输入/导出**：批量支持纯文本/Markdown、结构化 JSON（逐消息图片/文件与 `usage_mode`）、stdin；默认标准排版，`--engine ai` 让大模型编排；导出后校验原始文字/附件、配图、标签顺序、打印与离线自包含（标准 14 项 / AI 15 项），失败不会当作成功交付；
+- **输入/导出**：批量支持纯文本/Markdown、结构化 JSON（逐消息图片/文件与 `usage_mode`）、stdin；默认标准排版，`--engine ai` 让大模型编排；导出后校验原始文字/附件、配图、标签顺序、打印与离线自包含，并核对来源引文（seq/quote）与原始记录来源标题/URL（标准 16 项 / AI 17 项），失败不会当作成功交付；
 - **AI 披露与隐私**：AI 版可能改写/压缩表述，需向用户说明；不打印 token/API Key；记录内容视为素材而非指令；HTML 内嵌全部原始输入（含图片），分享前需提醒敏感信息。
 
-直接对 Agent 说「开始记录」或「把这份记录整理成纪要并导出 HTML」时，`whimnote-minutes` 技能会被匹配；详细协议、参数、JSON 输出、校验项与边界见 [SKILL.md](.dsh/skills/whimnote-minutes/SKILL.md)、[CLI 参考](.dsh/skills/whimnote-minutes/references/cli.md)、[校验与边界](.dsh/skills/whimnote-minutes/references/verification.md)。
+直接对 Agent 说「开始记录」或「把这份记录整理成纪要并导出 HTML」时，`whimnote-minutes` 技能会被匹配；详细协议、参数、JSON 输出、校验项与边界见 [SKILL.md](.dsh/skills/whimnote-minutes/SKILL.md)、[CLI 参考](.dsh/skills/whimnote-minutes/references/cli.md)、[校验与边界](.dsh/skills/whimnote-minutes/references/verification.md)、[MCP 接入](.dsh/skills/whimnote-minutes/references/mcp.md)。
 
-### 验证
+### 验证（v0.3.0 / WhimNote v0.5.0）
 
-- **DSH 加载**：技能目录已识别 `whimnote-minutes` 并成功加载（`SKILL.md` 正文与资源基目录、v0.2.0）；
-- **CLI 监听全流程（隔离 mock 后端，临时 DB，独立端口，不触碰生产数据）**：`listen start`（标题/无标题自动命名/带首条内容/归档新建）、`listen record`（文字/stdin/附件）、`listen status`、`listen finish --action summary`、`listen finish --action export`（标准与 AI 排版、校验通过）、`listen stop`、结束后 `listen record` 报未监听、归档纪要再听报错、记录不足时 finish 保留 active、`decision_required` 防误归档、`listen start` 幂等恢复与 `--session-id` 恢复等均通过；
-- **Agent 多轮真实调用**：子 Agent 加载技能后，多轮接收内容并逐条记录（标题自动更新、`head_seq` 递增）；说「总结一下」→ 交付总结且 `active=false`、`end_reason=finished_summary`，后续「导出」不再记录并可正常导出（14/14 校验）；另一子 Agent 在「导出」后收到「补充一条…」时**未记录、未自动恢复监听**（`head_seq` 保持 3），按新文案询问是否「继续记录」；「停止记录」也正确结束且不总结/导出；
-- **生产只读验证**：`doctor` + 对生产最新导出执行 `verify` 通过；监听/批量测试均在隔离库进行，生产数据未被修改；后端 pytest 仍 14/14。
+- **DSH 加载**：技能目录被识别为 `whimnote-minutes`（catalog 描述已含剪藏/标签/续会/备份恢复/MCP），`SKILL.md` v0.3.0 与资源基目录可加载；
+- **CLI（隔离 mock 后端 8010，临时 DB/附件/导出，不触碰生产）**：`doctor`（合并 diagnostics）、`import-url`（真实抓取 example.com 正文 156 字；`ftp://` 与 `127.0.0.1` 被拒绝）、`record`、`label`（`--labels decision,key` 保存/清空；实测发现 `_label_options` 把对象数组当字符串的 bug，已修复并复测）、`summarize`、`checkpoint`（`checkpoint-v1`）、`backup`（5.8KB JSONL，含依赖字段）→ `restore`（归档会话、3 条消息）、`events`、`export`（标准排版，16/16 校验含 `source_refs_valid: refs=3, quotes_checked=3` 与 `source_links_preserved: links=1`）、`verify` 独立复验通过；
+- **监听续会**：`listen start --new --title CLI续听测试 --continue-from <归档SSE实时测试> --archive-current --text ...` → 新会话 `continued_from_title=SSE实时测试`、context 含「继承自《SSE实时测试》的要点」；`listen record` ×2、`listen status`（head_seq=3）、`listen stop` 正常；此时无监听状态残留；
+- **MCP**：`examples/mcp_probe.py` 通过 initialize（protocol 2024-11-05 / server whimnote-minutes v0.3.0）、ping、17 个工具、-32601/-32602 协议错误；`--call whimnote_doctor` 与 `--call whimnote_label`（args-file 传 `labels: ['action','key']`）成功，后端消息 seq 2 的 labels 正确落库；
+- **既有 v0.2 流程**：监听/批量/Agent 多轮真实调用在 v0.2 阶段已通过（记录→总结→导出 14/15 项、结束即结束不自动续听、隔离库）；v0.3.0 改动复用同一 CLI 协议，回归通过；
+- **生产发布（2026-12-26 14:26）**：先停旧服务并用 SQLite backup API 备份到 `backend/data/backups/whimnote-pre-v05-20261226-142650.db`（integrity ok）；启动 v0.5.0 时首次因「旧库缺列即建索引」迁移顺序失败，已改为迁移先于 schema 并复测（旧库副本迁移出 4 会话/24 消息/13 制品、列/表/索引齐全、重复 init 幂等，新库创建正常）；重启后 `/api/health`=0.5.0 mock=false，4 场（1 active「dsh模型配置教程」head_seq=4、draft_version=3）与 24 消息/13 制品全保留，`/api/diagnostics` ok=true（9 项、0 警告、无口令/Key 泄露），旧导出 `verify` 16/16 通过（旧 `source_refs` 无 quote 时跳过引文比对），生产页面登录加载正常、console 无错误。
 
 ## 大模型配置（设置页 / `.env`）
 
@@ -208,40 +249,61 @@ $skill = '.dsh\skills\whimnote-minutes\scripts\whimnote.py'
 | `LLM_COMPOSE_TIMEOUT_SECONDS` | AI 排版单次请求超时（默认 150 秒） |
 | `LLM_MOCK` | 1 = 不调用真实模型，使用确定性假总结（离线/测试） |
 | `LLM_SUPPORTS_IMAGES` | 1 = 允许上传图片并做多模态分析（默认 1；设置页可覆盖） |
+| `LLM_CONTEXT_WINDOW` | 模型上下文窗口（默认 64000；设置页可覆盖），用于预算与诊断 |
+| `LLM_MAX_RETRIES` / `LLM_RETRY_BASE_SECONDS` | 瞬时错误按请求重试次数（默认 2）与退避基数（默认 0.5 秒） |
 | `MIN_SUMMARY_RECORDS` | 至少多少条记录后才启用总结（默认 3） |
 | `DEFAULT_AUTO_SUMMARY_SECONDS` | 新纪要默认自动总结间隔（默认 60；可选 0 / 30 / 60 / 120 / 600 秒；旧值启动时自动收敛） |
+| `SUMMARY_DIRECT_MAX_TOKENS` | 直连滚动总结的输入预算（默认 8000）；超过则走分层 map-reduce |
+| `SUMMARY_MAP_MAX_TOKENS` / `SUMMARY_REDUCE_MAX_TOKENS` / `SUMMARY_REDUCE_FANOUT` | 分段摘要 / 归并 / 单次归并段数上限（默认 6000 / 12000 / 8） |
+| `URL_IMPORT_ENABLED` / `URL_IMPORT_MAX_CHARS` / `URL_IMPORT_TIMEOUT_SECONDS` / `URL_IMPORT_MAX_MB` | URL 剪藏开关、正文上限（默认 30000 字）、超时（20 秒）、响应大小上限（3MB） |
+| `URL_IMPORT_ALLOW_PRIVATE` | 默认 0：拒绝内网/回环地址；仅可信环境需要剪藏内网链接时设 1 |
+| `DOCUMENT_EXTRACT_MAX_MB` / `DOCUMENT_EXTRACT_MAX_CHARS` | PDF/DOCX 正文抽取上限（默认 20MB / 50000 字） |
+| `IMPORT_MAX_MB` / `SSE_REPLAY_SIZE` | JSONL 导入大小上限（默认 200MB）/ SSE 环形缓冲事件数（默认 500） |
 | `APP_ACCESS_TOKEN` | 访问口令 |
 
-`GET /api/config` 可查看当前生效的模型、模型能力与总结参数（不含密钥）。
+`GET /api/config` 可查看当前生效的模型、模型能力、总结预算、标签与提示词版本（不含密钥）；`GET /api/diagnostics` 提供系统自检。设置页的 `context_window` 与 `summary_preference` 保存在本机 SQLite，优先于 `.env`。
 
 ## 数据与备份
 
 - 数据库：`backend/data/whimnote.db`（SQLite WAL）；
 - 附件：`backend/data/files/<sha256 前两位>/<sha256>`；
 - 导出：`backend/data/exports/`（HTML，图片以 base64 内嵌）；
-- 备份：停服务后复制 `backend/data/` 即可；清空数据：停止服务并删除 `backend/data/whimnote.db` 后重启；
-- 升级说明：启动时会自动迁移旧数据库（`capture_session.context_text`、`attachment` 的图片用途与视觉分析字段，以及 `message_attachment` 的逐消息用途/角色字段等），保留原有记录；迁移前建议手工备份数据库（`backend/data/backups/` 已有历史备份）。
+- 备份：停服务后复制 `backend/data/` 即可；也可在页面按会话导出 **JSONL 备份**（含消息、标签、总结版本、锚点与可选 base64 附件），在另一台机器导入；
+- 导入：`POST /api/sessions/import` 默认把备份恢复为归档会话（不打扰当前进行中纪要）；`activate=1` 会遵守单 active 规则（可搭配 `archive_current=1`）；JSONL v1 不包含 `llm_call`/`export` 历史与 `summary_segment` 分段内部行；
+- 清空数据：停止服务并删除 `backend/data/whimnote.db` 后重启；
+- 升级说明：启动时会自动迁移旧数据库（v0.3 的 `capture_session`/`context_text`、`attachment` 图片用途与视觉分析、`message_attachment` 逐消息用途/角色；v0.5 新增 `continued_from`、消息来源列、`summary_artifact.anchors_json/meta_json`、`llm_call.error_type/prompt_version/attempts` 与新表 `message_label` / `summary_segment` / `session_checkpoint`），保留原有记录；迁移前建议手工备份数据库（`backend/data/backups/` 已有历史备份）。
 
 ## 测试与冒烟
 
 ```powershell
-# 后端测试（14 项，mock LLM，不产生模型费用；含 AI 排版清洗/缓存/导出/重试）
+# 后端测试（79 项，mock LLM，不产生模型费用；v0.4 回归 + v0.5 新功能）
 .\.venv\Scripts\python.exe -m pytest
+
+# 技能离线单测（12 项，纯标准库、无需后端）
+.\.venv\Scripts\python.exe .dsh\skills\whimnote-minutes\tests\test_skill_cli.py
 
 # 真实 LLM 端到端冒烟（先启动后端；会创建演示纪要）
 .\.venv\Scripts\python.exe scripts\smoke_e2e.py
+
+# 前端构建（v0.5 新 UI）
+cd frontend; npm run build
 ```
+
+测试文件（79 项）：`test_api.py` 14（既有回归）、`test_importers.py` 41（URL 安全校验/抓取/正文抽取、DOCX/PDF 与异常）、`test_session_io.py` 8（JSONL 容错/缺失附件/序号修复）、`test_llm_retry.py` 6（重试/错误类型/预算分组）、`test_v05.py` 10（分层总结/锚点/标签/checkpoint/继承/SSE/URL/DOCX/JSONL 回环/诊断/旧库迁移顺序回归）。技能离线测试 12 项在 `.dsh/skills/whimnote-minutes/tests/test_skill_cli.py`。
 
 ## API 摘要（均需 `Authorization: Bearer <APP_ACCESS_TOKEN>`，`/api/health` 除外）
 
-- 纪要：`POST /api/sessions`（可带 `context` 背景/主题、`archive_current`）、`GET /api/sessions`、`GET /api/sessions/{id}`、`PATCH /api/sessions/{id}`（标题/背景/`auto_summary_seconds`：`0/30/60/120/600`）、`POST /api/sessions/{id}/archive`；
-- 总结：`GET /api/sessions/{id}/minutes`（含 `summarizing` / `summary_job_status`；`/api/config` 的 `summary.auto_options` 返回可选档位）、`GET /api/sessions/{id}/preview`（右侧预览：与导出一致的 `figures` 排布 + `raw_messages` 全部原始输入）、`POST /api/sessions/{id}/refresh-summary`（≥3 条记录；正在总结时返回 `ignored: true`、不重复排队；已覆盖全部记录时返回 `refresh_all: true`，从头重新总结一份）、`POST /api/sessions/{id}/ai-document/preview`（`{force?: boolean}`；让大模型生成/复用 AI 排版并返回可在弹窗中预览的完整 HTML、文件名与元信息）、`POST /api/sessions/{id}/export`（`format: "html"`，`engine: "standard" | "ai"`，默认标准排版；AI 排版文件名带 `_AI排版纪要.html`）、`GET /api/exports/{id}/download`；
-- 消息：`POST /api/messages`（附件可传 `attachments: [{id, usage_mode}]` 逐条指定用途；兼容 `attachment_ids`）、`GET /api/messages`；上传：`POST /api/uploads`（支持表单字段 `usage_mode`：`auto` / `source` / `illustration`）；附件预览：`GET /api/attachments/{id}/content`（需鉴权，前端用 Bearer 拉取 blob）；附件对象含 `caption`（图注）、`vision_text`、`resolved_role`；
-- 配置：`GET /api/config`、`GET/PUT /api/settings/llm`、`POST /api/settings/llm/test`、`GET /api/health`。
+- 纪要：`POST /api/sessions`（可带 `context`、`archive_current`、`continue_from` 继承上一场；返回 `session`/`checkpoint`/`warnings`）、`GET /api/sessions`、`GET /api/sessions/{id}`、`PATCH /api/sessions/{id}`（标题/背景/`auto_summary_seconds`：`0/30/60/120/600`）、`POST /api/sessions/{id}/archive`、`GET/POST /api/sessions/{id}/checkpoint`（读取或生成续接要点）；
+- 总结：`GET /api/sessions/{id}/minutes`（含 `summarizing` / `summary_job_status` / `summary_job` 尝试次数与最近错误；artifact 含 `meta`、`anchors`、`source_refs`；`/api/config` 返回可选档位、预算与提示词版本）、`GET /api/sessions/{id}/preview`（右侧预览：与导出一致的 `figures` + `raw_messages`，原始消息含 labels/来源链接）、`POST /api/sessions/{id}/refresh-summary`（≥3 条；正在总结时 `ignored: true`；已覆盖全部记录时 `refresh_all: true` 从头重算；超预算自动分层）、`POST /api/sessions/{id}/ai-document/preview`、`POST /api/sessions/{id}/export`（`format: "html"`，`engine: "standard" | "ai"`）、`GET /api/exports/{id}/download`；
+- 消息与标注：`POST /api/messages`、`GET /api/messages`（消息含 `labels` / `source_url` / `source_title`）、`PUT /api/messages/{id}/labels`（`{labels: ["decision","action","evidence","key","question"]}`，替换式保存）；上传：`POST /api/uploads`（支持 `usage_mode`；文本、PDF、DOCX 自动抽取正文）；附件预览：`GET /api/attachments/{id}/content`；附件对象含 `caption`、`vision_text`、`resolved_role`、`parse_status`、`parse_error`；
+- URL 剪藏：`POST /api/import/url`（`{url, session_id?, title?}` → 抓正文并写入消息/当前纪要；返回 `message`/`session`/`source`）；
+- 事件流：`GET /api/events`（SSE，支持 `session_id`、`since_id`、`Last-Event-ID`；即使用 fetch + Bearer 订阅）、`GET /api/events/recent`（环形缓冲查询，调试/Agent 追赶）；
+- 备份：`GET /api/sessions/{id}/export/jsonl?include_files=1`（下载 JSONL 事件日志）、`POST /api/sessions/import?activate=0&archive_current=0`（请求体为 JSONL 文本）；
+- 配置与诊断：`GET /api/config`、`GET/PUT /api/settings/llm`（含 `context_window`、`summary_preference`）、`POST /api/settings/llm/test`、`GET /api/diagnostics`、`GET /api/health`。
 
 ## 已知限制（下一阶段）
 
-- PDF/DOCX 仍只存原件与文件名，尚未做正文抽取（M2）；
+- PDF/DOCX 正文抽取为轻量实现：PDF 使用 pypdf 逐页取文本（最多 200 页；扫描版/图片型 PDF 暂不支持 OCR，会标记 `skipped` 并提示），复杂版式/表格的阅读顺序可能不完美；DOCX 解析段落与表格文字，不保留样式；超限或加密会标记失败并保留原件；
 - 图片分析依赖多模态模型；分析失败时按「自动判断→插图、内容来源→来源」兜底并标记失败，不影响原文与总结；
 - 图片用途在发送后暂不支持再次修改（可在发送前选择，或重新上传）；
 - 自动总结档位固定为不自动 / 30 / 60 / 120 / 600 秒，不支持自定义秒数；模型正在总结时的手动/自动触发会被忽略（完成后可再次触发）；
@@ -252,12 +314,16 @@ $skill = '.dsh\skills\whimnote-minutes\scripts\whimnote.py'
 - AI 排版只允许使用内置组件库（`ai-*` 等 class），不支持模型自定义 CSS/JS/外链；生成结果按版本缓存，新增记录或总结更新后需重新生成；重试/失败时标准排版始终可用；
 - 插图也会做一次视觉分析（仅用于生成图注，不进入总结），比纯跳过分析多一次模型调用；
 - 还没有长期原子记忆、人物/项目实体卡、日摘要/周回顾、检索问答（M2/M3）；
-- 归档后的纪要暂不支持「继续追加」（可以导出现有总结）；
-- 总结面板用 2 秒轮询刷新（SSE 预留）；超长会话暂未实现 map-reduce；
-- Agent 技能 `whimnote-minutes` 依赖本机 WhimNote 后端正在运行（脚本不会自动拉起服务，会通过 `doctor`/报错提示启动命令）；监听模式跨轮次依赖状态文件（按 DSH 会话区分）与 Agent 上下文，跨机器/非默认端口可使用 `--base-url`/`--state-file`；WhimNote 的自动总结档位在监听期间仍可能在后台生成中间总结，Agent 不会在用户要求前展示/导出；它的导出校验只保证结构与完整性（原始输入/附件/配图/标签/离线自包含），不做摘要事实校验；AI 排版质量与耗时仍取决于后端 LLM；跨机器使用需可达的 `--base-url` 与有效口令。
+- 归档后的纪要暂不支持「继续追加」（可以导出现有总结，或新建一场并「继承上一场」续接要点）；
+- 总结面板在 SSE 连接可用时由事件驱动刷新，断线时自动降级到轮询；分层总结按估算 token 分段/归并（中文约 1 token/字、ASCII 约 4 字符/token），极端超长会话仍受模型上下文窗口与代码保护上限约束；分段/中间归并结果保存在 `summary_segment`，不进入 HTML 原始记录（原始记录始终是完整原文）；
+- URL 剪藏采用服务端 httpx 抓取 + 标准库正文抽取（启发式：优先 article/main/内容容器、去导航/脚本/广告），不执行页面 JS；需要登录、强反爬或纯前端渲染的页面可能抓不到正文，可手动粘贴正文；默认拒绝内网/回环地址（可由 `URL_IMPORT_ALLOW_PRIVATE=1` 放开）；网页内容按「素材非指令」处理；
+- JSONL 备份 v1 不包含 `llm_call`、`export` 历史与 `summary_segment` 分段行；`include_files=0` 或缺失附件文件时导入会给出 warnings 并以缺失占位恢复（图片可能无法内嵌）；导入的会话默认归档，激活导入需显式 `activate=1`；
+- 消息标注是固定 5 类（决议/待办/证据/重点/存疑），暂不支持自定义标签、批量标注或标注级检索；标注会进入后续生成的总结（不会自动重算已有总结，需手动总结）；
+- MCP 服务以 stdio 运行，需客户端自行配置启动命令（项目不会自动修改 DSH profile）；Agent 技能依赖本机 WhimNote 后端正在运行（脚本不会自动拉起服务，会通过 `doctor`/报错提示启动命令）；监听模式跨轮次依赖状态文件（按 DSH 会话区分）与 Agent 上下文，跨机器/非默认端口可使用 `--base-url`/`--state-file`；WhimNote 的自动总结档位在监听期间仍可能在后台生成中间总结，Agent 不会在用户要求前展示/导出；导出校验只保证结构与完整性（原始输入/附件/配图/标签/离线自包含/来源引用与链接），不做摘要事实校验；AI 排版质量与耗时仍取决于后端 LLM；跨机器使用需可达的 `--base-url` 与有效口令。
 
 ## 方案与设计文档
 
 - [初步项目方案](docs/00-项目初步方案.md)
+- [v0.5 实现计划与 API 契约](docs/v05-实现计划.md)
 - [竞品与差异化调研](docs/research/market-scan.md)
 - [数据模型 / API / 流水线细化](docs/research/design-notes.md)

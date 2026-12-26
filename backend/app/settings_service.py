@@ -11,7 +11,13 @@ FIELD_TO_KEY = {
     "model_vision": "llm_model_vision",
     "mock": "llm_mock",
     "supports_images": "llm_supports_images",
+    "context_window": "llm_context_window",
 }
+
+SUMMARY_PREFERENCE_KEY = "summary_preference"
+SUMMARY_PREFERENCE_MAX_CHARS = 2000
+CONTEXT_WINDOW_MIN = 1024
+CONTEXT_WINDOW_MAX = 1_000_000
 
 
 def _parse_bool(value: str) -> bool:
@@ -24,6 +30,16 @@ def _db_overrides() -> dict[str, str]:
     return {row["key"]: row["value"] for row in rows}
 
 
+def _clamp_context_window(value: object, fallback: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    if number < CONTEXT_WINDOW_MIN or number > CONTEXT_WINDOW_MAX:
+        return fallback
+    return number
+
+
 @dataclass
 class LLMConfig:
     base_url: str
@@ -33,10 +49,31 @@ class LLMConfig:
     model_vision: str
     mock: bool
     supports_images: bool
+    context_window: int = 64000
 
     @property
     def configured(self) -> bool:
         return bool(self.base_url and self.api_key and self.model_fast and self.model_strong)
+
+
+def get_summary_preference() -> str:
+    """用户级总结偏好（只追加表达/关注重点规则，不改变 JSON 结构与事实约束）。"""
+    override = _db_overrides().get(SUMMARY_PREFERENCE_KEY, "")
+    return override.strip()[:SUMMARY_PREFERENCE_MAX_CHARS]
+
+
+def update_summary_preference(value: object) -> str:
+    text = str(value or "").strip()[:SUMMARY_PREFERENCE_MAX_CHARS]
+    with write_tx() as conn:
+        if text:
+            conn.execute(
+                "INSERT INTO app_setting (key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (SUMMARY_PREFERENCE_KEY, text, now()),
+            )
+        else:
+            conn.execute("DELETE FROM app_setting WHERE key = ?", (SUMMARY_PREFERENCE_KEY,))
+    return text
 
 
 def get_llm_config() -> LLMConfig:
@@ -53,6 +90,9 @@ def get_llm_config() -> LLMConfig:
     supports_images = (
         _parse_bool(images_raw) if images_raw is not None else settings.llm_supports_images
     )
+    context_window = _clamp_context_window(
+        overrides.get("llm_context_window"), settings.llm_context_window
+    )
     return LLMConfig(
         base_url=pick("llm_base_url", settings.llm_base_url).rstrip("/"),
         api_key=pick("llm_api_key", settings.llm_api_key),
@@ -61,6 +101,7 @@ def get_llm_config() -> LLMConfig:
         model_vision=pick("llm_model_vision", settings.llm_model_vision),
         mock=mock,
         supports_images=supports_images,
+        context_window=context_window,
     )
 
 
@@ -76,10 +117,17 @@ def update_llm_config(payload: dict) -> LLMConfig:
             values[key] = str(value).strip()
         elif field in ("mock", "supports_images"):
             values[key] = "1" if bool(value) else "0"
+        elif field == "context_window":
+            number = int(value)
+            if number < CONTEXT_WINDOW_MIN or number > CONTEXT_WINDOW_MAX:
+                raise ValueError(f"上下文窗口需在 {CONTEXT_WINDOW_MIN}–{CONTEXT_WINDOW_MAX} 之间")
+            values[key] = str(number)
         elif value is None:
             continue
         else:
             values[key] = str(value).strip()
+    if "summary_preference" in payload:
+        update_summary_preference(payload.get("summary_preference"))
     if values:
         with write_tx() as conn:
             for key, value in values.items():
@@ -111,5 +159,7 @@ def public_llm_config() -> dict:
         "model_vision": config.model_vision,
         "mock": config.mock,
         "supports_images": config.supports_images,
+        "context_window": config.context_window,
         "min_summary_records": settings.min_summary_records,
+        "summary_preference": get_summary_preference(),
     }

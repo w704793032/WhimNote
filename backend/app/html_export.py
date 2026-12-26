@@ -3,6 +3,8 @@ import re
 import time
 from typing import Any
 
+from .labels import LABEL_BY_VALUE
+
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _ASCII_RE = re.compile(r"[A-Za-z0-9]{2,}")
 _STOP_BIGRAMS = {
@@ -409,11 +411,31 @@ def _render_raw_messages(raw_messages: list[dict[str, Any]], target_tab_for: Any
         kind_label = {"text": "文字", "attachment": "附件", "mixed": "图文"}.get(kind, kind)
         att_html = "".join(_render_raw_attachment(att, target_tab_for) for att in attachments) if attachments else ""
         text_html = f"<div class=\"raw-text\">{_e(text)}</div>" if text else ""
+        labels = [str(label) for label in (message.get("labels") or []) if str(label)]
+        labels_attr = f' data-labels="{_e(",".join(labels))}"' if labels else ""
+        seq_attr = f' data-seq="{int(seq)}"' if isinstance(seq, int) and seq > 0 else ""
+        label_html = ""
+        if labels:
+            chips = "".join(
+                f'<span class="raw-label-chip" data-label="{_e(label)}">{_e(LABEL_BY_VALUE.get(label, label))}</span>'
+                for label in labels
+            )
+            label_html = f'<div class="raw-labels">{chips}</div>'
+        source_url = str(message.get("source_url") or "").strip()
+        source_title = str(message.get("source_title") or "").strip()
+        source_html = ""
+        if source_url:
+            source_label = source_title or source_url
+            source_html = (
+                '<div class="raw-source"><span class="raw-source-badge">网页剪藏</span>'
+                f'<a class="raw-source-link" href="{_e(source_url)}" target="_blank" rel="noopener noreferrer">{_e(source_label)}</a>'
+                f'<span class="raw-source-url">{_e(source_url)}</span></div>'
+            )
         items.append(
-            "<article class=\"raw-item\">"
+            f"<article class=\"raw-item\"{seq_attr}{labels_attr}>"
             "<div class=\"raw-rail\"><span class=\"raw-dot\"></span></div>"
             f"<div class=\"raw-card\"><header class=\"raw-head\"><span class=\"raw-seq\">{_e(seq_label)}</span><time>{_e(when)}</time><span class=\"raw-kind\">{_e(kind_label)}</span></header>"
-            f"{text_html}"
+            f"{label_html}{source_html}{text_html}"
             f"{f'<div class=\"raw-attachments\">{att_html}</div>' if att_html else ''}"
             "</div></article>"
         )
@@ -561,6 +583,16 @@ body{margin:0;background:radial-gradient(circle at 12% 0%,#e7efe9 0,transparent 
 .raw-seq{font-weight:700;color:var(--accent);background:var(--accent-soft);border-radius:6px;padding:1px 7px;font-size:11px;}
 .raw-kind{margin-left:auto;border:1px solid var(--line);border-radius:999px;padding:0 8px;background:#faf8f4;}
 .raw-text{white-space:pre-wrap;word-break:break-word;color:#33302b;font-size:14px;line-height:1.75;}
+.raw-labels{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 7px;}
+.raw-label-chip{display:inline-flex;align-items:center;border-radius:999px;padding:1px 9px;font-size:11px;font-weight:600;color:#5b4a2f;background:#f6f0e4;border:1px solid #eadfc9;}
+.raw-label-chip[data-label="decision"]{color:#1f5c3a;background:#eaf5ee;border-color:#cfe8d8;}
+.raw-label-chip[data-label="action"]{color:#7a4a10;background:#fdf3e4;border-color:#f3dfc0;}
+.raw-label-chip[data-label="question"]{color:#8a3a2f;background:#fbeeea;border-color:#f2d2cc;}
+.raw-source{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;margin:0 0 7px;font-size:12px;line-height:1.6;}
+.raw-source-badge{flex:none;border-radius:6px;padding:1px 6px;background:#eef3f8;color:#2f5d86;font-size:10.5px;font-weight:700;}
+.raw-source-link{color:#2f5d86;text-decoration:underline;font-weight:600;word-break:break-all;}
+.raw-source-url{color:var(--faint);word-break:break-all;font-size:11px;}
+@media print{.raw-source-link{color:#33302b;text-decoration:none;}.raw-label-chip{border-color:#ddd;}}
 .raw-attachments{display:flex;flex-direction:column;gap:9px;margin-top:8px;}
 .raw-image{display:flex;gap:10px;align-items:flex-start;padding:7px;border:1px solid var(--line);border-radius:12px;background:#fbfaf7;}
 .raw-thumb{flex:none;width:92px;height:72px;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:#f1eee8;cursor:zoom-in;}

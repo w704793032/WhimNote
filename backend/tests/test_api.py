@@ -24,7 +24,7 @@ def test_health_and_auth(client):
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["llm"]["mock"] is True
-    assert health.json()["version"] == "0.4.0"
+    assert health.json()["version"] == "0.5.0"
     assert client.get("/api/config").status_code == 401
 
 

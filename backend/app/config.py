@@ -8,7 +8,7 @@ from pydantic import BaseModel
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"
 
 # 自动总结间隔的可选值（秒）；0 表示不自动总结。
 AUTO_SUMMARY_OPTIONS: tuple[int, ...] = (0, 30, 60, 120, 600)
@@ -63,6 +63,9 @@ class Settings(BaseModel):
     llm_compose_timeout_seconds: float = float(os.getenv("LLM_COMPOSE_TIMEOUT_SECONDS", "150"))
     llm_mock: bool = _bool(os.getenv("LLM_MOCK", "0"))
     llm_supports_images: bool = _bool(os.getenv("LLM_SUPPORTS_IMAGES", "0"))
+    llm_context_window: int = int(os.getenv("LLM_CONTEXT_WINDOW", "64000"))
+    llm_max_retries: int = max(0, min(int(os.getenv("LLM_MAX_RETRIES", "2")), 5))
+    llm_retry_base_seconds: float = float(os.getenv("LLM_RETRY_BASE_SECONDS", "0.5"))
 
     min_summary_records: int = int(os.getenv("MIN_SUMMARY_RECORDS", "3"))
     default_auto_summary_seconds: int = normalize_auto_summary_seconds(
@@ -70,6 +73,23 @@ class Settings(BaseModel):
     )
     jobs_poll_seconds: float = float(os.getenv("JOBS_POLL_SECONDS", "0.5"))
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "50"))
+
+    # 分层总结（map-reduce）预算：按估算 token 控制单次输入；超预算自动分段/归并。
+    summary_direct_max_tokens: int = int(os.getenv("SUMMARY_DIRECT_MAX_TOKENS", "8000"))
+    summary_map_max_tokens: int = int(os.getenv("SUMMARY_MAP_MAX_TOKENS", "6000"))
+    summary_reduce_max_tokens: int = int(os.getenv("SUMMARY_REDUCE_MAX_TOKENS", "12000"))
+    summary_reduce_fanout: int = int(os.getenv("SUMMARY_REDUCE_FANOUT", "8"))
+
+    # URL 剪藏与文档正文抽取。
+    url_import_enabled: bool = _bool(os.getenv("URL_IMPORT_ENABLED", "1"))
+    url_import_max_chars: int = int(os.getenv("URL_IMPORT_MAX_CHARS", "30000"))
+    url_import_timeout_seconds: float = float(os.getenv("URL_IMPORT_TIMEOUT_SECONDS", "20"))
+    url_import_max_mb: float = float(os.getenv("URL_IMPORT_MAX_MB", "3"))
+    url_import_allow_private: bool = _bool(os.getenv("URL_IMPORT_ALLOW_PRIVATE", "0"))
+    document_extract_max_mb: float = float(os.getenv("DOCUMENT_EXTRACT_MAX_MB", "20"))
+    document_extract_max_chars: int = int(os.getenv("DOCUMENT_EXTRACT_MAX_CHARS", "50000"))
+    import_max_mb: float = float(os.getenv("IMPORT_MAX_MB", "200"))
+    sse_replay_size: int = int(os.getenv("SSE_REPLAY_SIZE", "500"))
 
     @property
     def llm_configured(self) -> bool:

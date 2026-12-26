@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WhimNote agent skill CLI: record -> summarize -> export -> verify."""
+"""WhimNote agent skill CLI (v0.3.0): listen/batch record -> summarize -> export -> verify, plus URL import, labels, JSONL backup/restore, events and checkpoints."""
 
 from __future__ import annotations
 
@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
+from urllib.parse import unquote, urlencode, urlparse
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_TIMEOUT = 240
 AI_HTTP_TIMEOUT = 420
@@ -26,6 +27,8 @@ POLL_SECONDS = 1.0
 MAX_RECORDS = 120
 MAX_CHUNK_CHARS = 4000
 DEFAULT_MIN_RECORDS = 3
+# 后端允许的消息标签（优先取 /api/config.labels.options；旧后端回退到该列表）。
+DEFAULT_LABEL_OPTIONS: tuple[str, ...] = ("decision", "action", "evidence", "key", "question")
 USER_AGENT = f"whimnote-minutes-skill/{VERSION}"
 
 
@@ -292,6 +295,59 @@ class ApiClient:
     def patch(self, path: str, payload: dict[str, Any] | None = None, *, timeout: float = 60) -> Any:
         return self.request("PATCH", path, payload or {}, timeout=timeout)
 
+    def put(self, path: str, payload: dict[str, Any] | None = None, *, timeout: float = 60) -> Any:
+        return self.request("PUT", path, payload or {}, timeout=timeout)
+
+    def get_raw(
+        self,
+        path: str,
+        *,
+        timeout: float = 120,
+        accept: str = "application/x-ndjson, application/json",
+    ) -> tuple[bytes, dict[str, str]]:
+        """原始 GET（用于 JSONL 备份下载等非 JSON 响应），返回 (bytes, 小写响应头)。"""
+        url = self._url(path)
+        headers = self._headers(True)
+        headers["Accept"] = accept
+        req = urlrequest.Request(url, method="GET", headers=headers)
+        try:
+            with urlrequest.urlopen(req, timeout=timeout) as response:
+                body = response.read()
+                resp_headers = {str(key).lower(): str(value) for key, value in response.headers.items()}
+        except urlerror.HTTPError as exc:
+            self._handle_http_error(exc, "GET", path)
+        except (urlerror.URLError, TimeoutError, OSError) as exc:
+            raise ServiceError(f"下载响应失败：{exc}", hint=start_hint(self.settings)) from exc
+        return body, resp_headers
+
+    def post_raw(
+        self,
+        path: str,
+        body: bytes,
+        *,
+        content_type: str,
+        timeout: float = 120,
+        accept: str = "application/json",
+    ) -> Any:
+        """原始 POST（用于把 JSONL 备份文本提交给 /sessions/import），返回解析后的 JSON。"""
+        url = self._url(path)
+        headers = self._headers(True, content_type)
+        headers["Accept"] = accept
+        req = urlrequest.Request(url, data=body, method="POST", headers=headers)
+        try:
+            with urlrequest.urlopen(req, timeout=timeout) as response:
+                raw = response.read()
+        except urlerror.HTTPError as exc:
+            self._handle_http_error(exc, "POST", path)
+        except (urlerror.URLError, TimeoutError, OSError) as exc:
+            raise ServiceError(f"提交数据失败：{exc}", hint=start_hint(self.settings)) from exc
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ServiceError(f"WhimNote 返回了非 JSON 响应（POST {path}）：{raw[:200]!r}") from exc
+
     def upload(self, path: Path, usage_mode: str, *, timeout: float = 180) -> dict[str, Any]:
         boundary = "----WhimNoteSkill" + uuid.uuid4().hex
         filename = path.name.replace('"', "_").replace("\r", "_").replace("\n", "_") or "upload.bin"
@@ -471,7 +527,254 @@ def _compact_session(session: dict[str, Any]) -> dict[str, Any]:
         "head_seq": session.get("head_seq"),
         "auto_summary_seconds": session.get("auto_summary_seconds"),
         "context": session.get("context"),
+        "continued_from": session.get("continued_from") or None,
+        "continued_from_title": session.get("continued_from_title") or None,
     }
+
+
+def _continue_view(session: dict[str, Any] | None) -> dict[str, Any]:
+    """输出中显式体现「继承自哪一场」；未继承时两个字段为 null。"""
+    session = session or {}
+    return {
+        "session_id": session.get("continued_from") or None,
+        "title": session.get("continued_from_title") or None,
+    }
+
+
+def _message_view(message: dict[str, Any] | None) -> dict[str, Any]:
+    message = message or {}
+    attachments: list[dict[str, Any]] = []
+    for item in message.get("attachments") or []:
+        if not isinstance(item, dict):
+            continue
+        attachments.append({
+            "id": item.get("id"),
+            "filename": item.get("filename") or item.get("orig_name"),
+            "mime": item.get("mime"),
+            "usage_mode": item.get("usage_mode"),
+            "resolved_role": item.get("resolved_role") or item.get("role"),
+            "parse_status": item.get("parse_status"),
+            "parse_error": item.get("parse_error"),
+            "vision_status": item.get("vision_status"),
+            "caption": item.get("caption") or "",
+        })
+    labels_raw = message.get("labels")
+    labels = [str(x) for x in labels_raw] if isinstance(labels_raw, list) else []
+    return {
+        "id": message.get("id"),
+        "seq": message.get("seq"),
+        "kind": message.get("kind"),
+        "text": message.get("text") or "",
+        "labels": labels,
+        "source_url": message.get("source_url") or "",
+        "source_title": message.get("source_title") or "",
+        "created_at": message.get("created_at"),
+        "attachments": attachments,
+    }
+
+
+def _checkpoint_view(checkpoint: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(checkpoint, dict):
+        return None
+    content = checkpoint.get("content")
+    if not isinstance(content, dict):
+        content = {}
+    return {
+        "id": checkpoint.get("id"),
+        "session_id": checkpoint.get("session_id"),
+        "covered_to_seq": checkpoint.get("covered_to_seq"),
+        "content": content,
+        "md": checkpoint.get("md") or "",
+        "model": checkpoint.get("model"),
+        "prompt_version": checkpoint.get("prompt_version"),
+        "created_at": checkpoint.get("created_at"),
+    }
+
+
+def _title_from_url(url: str) -> str:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    return f"链接剪藏：{host}" if host else "链接剪藏"
+
+
+def _label_options(config: dict[str, Any] | None) -> list[str]:
+    """读取可用标签；兼容 `/config.labels.options` 为对象数组（[{value,label},...]）、字符串数组或 JSON 字符串。"""
+    cfg = (config or {}).get("labels") if isinstance(config, dict) else None
+    options: Any = cfg.get("options") if isinstance(cfg, dict) else None
+    if isinstance(options, str):
+        text = options.strip()
+        if not text:
+            options = None
+        else:
+            try:
+                options = json.loads(text)
+            except json.JSONDecodeError:
+                options = [part.strip() for part in text.split(",") if part.strip()]
+    if isinstance(options, dict):
+        options = list(options.keys())
+    if isinstance(options, list):
+        cleaned: list[str] = []
+        for item in options:
+            if isinstance(item, dict):
+                raw_value: Any = item.get("value")
+                if raw_value is None:
+                    raw_value = item.get("name")
+                if raw_value is None:
+                    raw_value = item.get("id")
+            else:
+                raw_value = item
+            value = str(raw_value or "").strip().lower()
+            if value and value not in cleaned:
+                cleaned.append(value)
+        if cleaned:
+            return cleaned
+    return list(DEFAULT_LABEL_OPTIONS)
+
+
+def _parse_labels(raw: str | None, allowed: list[str]) -> list[str]:
+    text = (raw if raw is not None else "").replace("，", ",").replace(";", ",").replace("；", ",")
+    labels: list[str] = []
+    for part in text.split(","):
+        label = part.strip().lower()
+        if not label:
+            continue
+        if label not in allowed:
+            raise UsageError(
+                f"未知标签 {label!r}；可用标签：{', '.join(allowed)}。",
+                hint="标签会作为总结的高置信提示；清空用 --labels ''。",
+                details={"unknown": label, "allowed": allowed},
+            )
+        if label not in labels:
+            labels.append(label)
+    return labels
+
+
+def _safe_export_filename(name: str, fallback: str = "session_backup.jsonl") -> str:
+    base = Path(str(name or "").replace("\\", "/")).name.strip()
+    base = re.sub(r'[\x00-\x1f<>:"|?*]', "_", base).strip(" .")
+    return base or fallback
+
+
+def _filename_from_disposition(header_value: str | None, fallback: str) -> str:
+    """解析 Content-Disposition 中的文件名，兼容 RFC 5987 filename*=UTF-8''... 与普通 filename。"""
+    if not header_value:
+        return _safe_export_filename(fallback)
+    value = str(header_value)
+    star = re.findall(r"filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)", value)
+    if star:
+        raw = star[-1].strip().strip('"')
+        try:
+            decoded = unquote(raw)
+        except Exception:
+            decoded = raw
+        return _safe_export_filename(decoded, fallback)
+    plain = re.findall(r'filename\s*=\s*"([^"]*)"', value) or re.findall(r"filename\s*=\s*([^;]+)", value)
+    if plain:
+        raw = plain[-1].strip().strip('"')
+        # 有些服务把 UTF-8 文件名直接放进 header，urllib 会按 latin-1 解码；尝试还原。
+        try:
+            repaired = raw.encode("latin-1").decode("utf-8")
+            if repaired:
+                raw = repaired
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+        return _safe_export_filename(raw, fallback)
+    return _safe_export_filename(fallback)
+
+
+def _unique_file_target(target: Path) -> Path:
+    if not target.exists():
+        return target
+    stem, suffix = target.stem, target.suffix
+    counter = 2
+    while True:
+        candidate = target.with_name(f"{stem}-{counter}{suffix}")
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
+def _resolve_backup_target(raw_out: str, filename: str) -> Path:
+    raw_text = str(raw_out).strip()
+    out_path = Path(raw_out).expanduser()
+    if not out_path.is_absolute():
+        out_path = (Path.cwd() / out_path).resolve()
+    dir_like = raw_text.endswith(("/", "\\"))
+    if out_path.exists():
+        is_dir = out_path.is_dir()
+    else:
+        is_dir = dir_like or out_path.suffix.lower() != ".jsonl"
+    safe_name = _safe_export_filename(filename)
+    if is_dir:
+        out_path.mkdir(parents=True, exist_ok=True)
+        return _unique_target(out_path, safe_name)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    return _unique_file_target(out_path)
+
+
+def _jsonl_stats(payload: bytes) -> dict[str, Any]:
+    try:
+        text = payload.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = payload.decode("utf-8", errors="replace")
+    types: dict[str, int] = {}
+    stats: dict[str, Any] = {
+        "lines": 0,
+        "parsed": 0,
+        "invalid_lines": 0,
+        "types": types,
+        "messages": 0,
+        "attachments": 0,
+        "summary_artifacts": 0,
+        "checkpoints": 0,
+        "ai_documents": 0,
+        "labels": 0,
+        "files_included": 0,
+        "header_ok": False,
+    }
+    header_checked = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        stats["lines"] += 1
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            stats["invalid_lines"] += 1
+            continue
+        if not isinstance(item, dict):
+            stats["invalid_lines"] += 1
+            continue
+        stats["parsed"] += 1
+        kind = str(item.get("type") or "unknown")
+        types[kind] = types.get(kind, 0) + 1
+        if not header_checked:
+            header_checked = True
+            stats["header_ok"] = (
+                kind == "session"
+                and str(item.get("format") or "") == "whimnote-session"
+            )
+        if kind == "message":
+            stats["messages"] += 1
+            message = item.get("message") if isinstance(item.get("message"), dict) else {}
+            labels = message.get("labels")
+            if isinstance(labels, list):
+                stats["labels"] += len(labels)
+        elif kind == "attachment":
+            stats["attachments"] += 1
+            attachment = item.get("attachment") if isinstance(item.get("attachment"), dict) else {}
+            if attachment.get("data_base64"):
+                stats["files_included"] += 1
+        elif kind == "summary_artifact":
+            stats["summary_artifacts"] += 1
+        elif kind == "checkpoint":
+            stats["checkpoints"] += 1
+        elif kind == "ai_document":
+            stats["ai_documents"] += 1
+    return stats
 
 
 def _derive_title(text: str, fallback: str = "未命名纪要") -> str:
@@ -665,11 +968,15 @@ def _resolve_target_session(
     title: str,
     context: str | None,
     archive_current: bool,
+    continue_from: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     warnings: list[str] = []
+    continue_from = (continue_from or "").strip() or None
     if session_id:
         if new:
             raise UsageError("--session-id 与 --new 不能同时使用。")
+        if continue_from:
+            raise UsageError("--continue-from 仅用于新建纪要，不能与 --session-id 同时使用。", hint="要继承上一场请新建：去掉 --session-id，使用 --new（或直接不传目标参数）。")
         session = client.get(f"/sessions/{session_id}").get("session") or {}
         if session.get("status") != "active":
             raise UsageError(
@@ -695,17 +1002,44 @@ def _resolve_target_session(
                 ],
             },
         )
-    payload = {
+    payload: dict[str, Any] = {
         "title": title or "未命名纪要",
         "context": context or None,
         "archive_current": bool(active),
     }
-    created = client.post("/sessions", payload, timeout=60)
+    if continue_from:
+        payload["continue_from"] = continue_from
+    try:
+        created = client.post("/sessions", payload, timeout=60)
+    except ServiceError as exc:
+        if int((exc.details or {}).get("status") or 0) == 400:
+            raise UsageError(
+                f"创建纪要失败：{exc.message}",
+                hint=exc.hint or "请检查标题、背景或 --continue-from 的纪要 ID 是否正确。",
+                details=exc.details,
+            ) from exc
+        raise
     session = created.get("session") or {}
+    for item in created.get("warnings") or []:
+        text = str(item).strip()
+        if text:
+            warnings.append(text)
+    if continue_from:
+        got = str(session.get("continued_from") or "")
+        if got != continue_from:
+            warnings.append(
+                f"已请求继承纪要 {continue_from}，但服务未确认继承（可能为旧版 WhimNote 或继承失败）；请核对新纪要的背景/要点。"
+            )
     archived_id = active[0].get("id") if active else None
     if archived_id:
         warnings.append(f"已按 --archive-current 归档原进行中纪要 {archived_id}")
-    return session, {"mode": "created", "archived_session_id": archived_id}, warnings
+    action: dict[str, Any] = {
+        "mode": "created",
+        "archived_session_id": archived_id,
+        "continued_from": session.get("continued_from") or None,
+        "continued_from_title": session.get("continued_from_title") or None,
+    }
+    return session, action, warnings
 
 
 def _send_message(client: ApiClient, session_id: str, text: str, attachments: list[dict[str, Any]]) -> dict[str, Any]:
@@ -757,6 +1091,36 @@ def wait_for_images(client: ApiClient, session_id: str, *, deadline: float) -> l
         time.sleep(POLL_SECONDS)
 
 
+def _json_list_field(value: Any) -> list[Any] | None:
+    """兼容字段直接是 list 或 JSON 字符串（旧库/旧后端）；无法解析返回 None。"""
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return None
+        return parsed if isinstance(parsed, list) else None
+    return None
+
+
+def _json_dict_field(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
 def _summary_view(artifact: dict[str, Any] | None) -> dict[str, Any] | None:
     if not artifact:
         return None
@@ -764,7 +1128,11 @@ def _summary_view(artifact: dict[str, Any] | None) -> dict[str, Any] | None:
     return {
         "version": artifact.get("version"),
         "kind": artifact.get("kind"),
+        "status": artifact.get("status"),
+        "covered_from_seq": artifact.get("covered_from_seq"),
         "covered_to_seq": artifact.get("covered_to_seq"),
+        "parent_id": artifact.get("parent_id"),
+        "prompt_version": artifact.get("prompt_version"),
         "model": artifact.get("model"),
         "created_at": artifact.get("created_at"),
         "overview": content.get("overview") or "",
@@ -773,6 +1141,11 @@ def _summary_view(artifact: dict[str, Any] | None) -> dict[str, Any] | None:
         "action_items": content.get("action_items") or [],
         "open_questions": content.get("open_questions") or [],
         "sources": content.get("sources") or [],
+        "source_refs": _json_list_field(artifact.get("source_refs"))
+        if artifact.get("source_refs") is not None
+        else (_json_list_field(artifact.get("source_refs_json")) or []),
+        "anchors": _json_list_field(artifact.get("anchors")) or [],
+        "meta": _json_dict_field(artifact.get("meta")),
     }
 
 
@@ -858,6 +1231,36 @@ def ensure_summary(
 # --------------------------------------------------------------------------- #
 
 
+def _quote_present_in_html(quote: str, html_text: str, html_ws: str) -> bool:
+    """核对总结引用引文是否出现在导出 HTML 中。
+
+    后端生成 quote 时会把空白折叠为单个空格（如多行正文变成单行）；因此既做原文/转义精确匹配，
+    也做空白归一化匹配；纯附件消息的 "[附件] a、b" 形式则退化为核对各附件文件名。
+    """
+    text = str(quote or "").strip()
+    if not text:
+        return True
+    candidates = [text, html_lib.escape(text, quote=True)]
+    normalized = re.sub(r"\s+", " ", text).strip()
+    if normalized and normalized != text:
+        candidates.extend([normalized, html_lib.escape(normalized, quote=True)])
+    for candidate in candidates:
+        if candidate and (candidate in html_text or candidate in html_ws):
+            return True
+    if text.startswith("[附件]"):
+        names = [
+            part.strip()
+            for part in re.split(r"[、,，;；]", text[len("[附件]"):].strip())
+            if part.strip()
+        ]
+        if names:
+            return all(
+                name in html_text or html_lib.escape(name, quote=True) in html_text
+                for name in names
+            )
+    return False
+
+
 _EXTERNAL_RESOURCE_RE = re.compile(
     r"<(?:script|link|img|iframe|source|video|audio|embed|object)\b[^>]*?\b(?:src|href)\s*=\s*(['\"])(?:(?:https?|file):)?//",
     re.IGNORECASE,
@@ -868,12 +1271,19 @@ _EXTERNAL_URL_ATTR_RE = re.compile(
 )
 
 
-def verify_export(html_text: str, preview: dict[str, Any] | None, *, engine_used: str, session: dict[str, Any]) -> list[dict[str, Any]]:
+def verify_export(
+    html_text: str,
+    preview: dict[str, Any] | None,
+    *,
+    engine_used: str,
+    session: dict[str, Any],
+    minutes: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
 
-    def add(name: str, ok: bool, detail: Any = None) -> None:
+    def add(name: str, ok: bool, detail: Any = None, *, detail_on_ok: bool = False) -> None:
         item: dict[str, Any] = {"name": name, "ok": bool(ok)}
-        if not ok and detail is not None:
+        if detail is not None and (not ok or detail_on_ok):
             item["detail"] = detail
         checks.append(item)
 
@@ -894,6 +1304,7 @@ def verify_export(html_text: str, preview: dict[str, Any] | None, *, engine_used
     if preview is not None:
         raw_messages = preview.get("raw_messages") or []
         figures = preview.get("figures") or []
+        html_ws = re.sub(r"\s+", " ", html_text)
         counts = preview.get("counts") or {}
         raw_count = html_text.count('class="raw-item"')
         add("raw_record_count", raw_count == len(raw_messages), {"expected": len(raw_messages), "found": raw_count})
@@ -931,6 +1342,120 @@ def verify_export(html_text: str, preview: dict[str, Any] | None, *, engine_used
         expected_base64 = len(figures) + source_images
         base64_count = len(re.findall(r'<img\b[^>]*?\bsrc="data:image/', html_text))
         add("images_embedded", base64_count >= expected_base64, {"expected_at_least": expected_base64, "found": base64_count, "figures": len(figures), "source_images": source_images})
+
+        # --- v0.5: source quotes / source links ---
+        artifact_for_refs: dict[str, Any] | None = None
+        if isinstance(minutes, dict):
+            candidate_artifact = minutes.get("artifact")
+            if isinstance(candidate_artifact, dict):
+                artifact_for_refs = candidate_artifact
+        if artifact_for_refs is None:
+            add(
+                "source_refs_valid",
+                True,
+                {"checked": False, "refs": 0, "reason": "未获取到 /minutes 总结数据（旧服务或未提供），跳过来源引用核对。"},
+                detail_on_ok=True,
+            )
+        else:
+            raw_refs = artifact_for_refs.get("source_refs")
+            if raw_refs is None:
+                raw_refs = artifact_for_refs.get("source_refs_json")
+            if raw_refs is None:
+                add(
+                    "source_refs_valid",
+                    True,
+                    {"checked": False, "refs": 0, "reason": "当前总结没有 source_refs 字段（旧服务或未生成引用），跳过引用核对。"},
+                    detail_on_ok=True,
+                )
+            else:
+                refs = _json_list_field(raw_refs)
+                if refs is None:
+                    add(
+                        "source_refs_valid",
+                        False,
+                        {"refs": 0, "reason": "source_refs 不是列表，无法核对。", "raw_type": type(raw_refs).__name__},
+                        detail_on_ok=True,
+                    )
+                elif not refs:
+                    add(
+                        "source_refs_valid",
+                        True,
+                        {"checked": False, "refs": 0, "reason": "当前总结没有引用（source_refs 为空），跳过引用核对。"},
+                        detail_on_ok=True,
+                    )
+                else:
+                    seq_set: set[int] = set()
+                    for message in raw_messages:
+                        try:
+                            seq_value = message.get("seq")
+                            if seq_value is not None:
+                                seq_set.add(int(seq_value))
+                        except (TypeError, ValueError):
+                            continue
+                    bad_seq: list[dict[str, Any]] = []
+                    missing_quotes: list[dict[str, Any]] = []
+                    refs_without_quote = 0
+                    quotes_checked = 0
+                    for index, ref in enumerate(refs):
+                        if isinstance(ref, dict):
+                            raw_seq = ref.get("seq")
+                            quote = str(ref.get("quote") or "").strip()
+                        elif isinstance(ref, (int, str)):
+                            raw_seq = ref
+                            quote = ""
+                        else:
+                            bad_seq.append({"index": index, "seq": None, "reason": "引用项不是对象/序号"})
+                            continue
+                        try:
+                            seq_int = int(raw_seq)
+                        except (TypeError, ValueError):
+                            bad_seq.append({"index": index, "seq": raw_seq, "reason": "seq 不是整数"})
+                            continue
+                        if seq_int not in seq_set:
+                            bad_seq.append({"index": index, "seq": seq_int, "reason": "seq 不在原始记录范围内"})
+                            continue
+                        if quote:
+                            quotes_checked += 1
+                            if not _quote_present_in_html(quote, html_text, html_ws):
+                                missing_quotes.append({"seq": seq_int, "quote": quote[:120]})
+                        else:
+                            refs_without_quote += 1
+                    add(
+                        "source_refs_valid",
+                        not bad_seq and not missing_quotes,
+                        {
+                            "refs": len(refs),
+                            "quotes_checked": quotes_checked,
+                            "refs_without_quote": refs_without_quote,
+                            "bad_seq": bad_seq[:10],
+                            "missing_quotes": missing_quotes[:10],
+                        },
+                        detail_on_ok=True,
+                    )
+        source_links = [
+            str(message.get("source_url") or "").strip()
+            for message in raw_messages
+            if str(message.get("source_url") or "").strip()
+        ]
+        if not source_links:
+            add(
+                "source_links_preserved",
+                True,
+                {"checked": False, "links": 0, "reason": "当前会话没有 URL 剪藏来源（或旧服务未提供 source_url），跳过来源链接核对。"},
+                detail_on_ok=True,
+            )
+        else:
+            missing_links: list[str] = []
+            for link in source_links:
+                candidates = [link, html_lib.escape(link, quote=True), html_lib.escape(link)]
+                if not any(candidate and candidate in html_text for candidate in candidates):
+                    missing_links.append(link)
+            add(
+                "source_links_preserved",
+                not missing_links,
+                {"links": len(source_links), "missing": missing_links[:10]},
+                detail_on_ok=True,
+            )
     return checks
 
 
@@ -1000,7 +1525,8 @@ def export_and_verify(
         raise
     html_text = target.read_text(encoding="utf-8", errors="replace")
     preview = client.get(f"/sessions/{session_id}/preview") if verify else None
-    checks = verify_export(html_text, preview, engine_used=used, session=session) if verify else []
+    minutes = client.get(f"/sessions/{session_id}/minutes") if verify else None
+    checks = verify_export(html_text, preview, engine_used=used, session=session, minutes=minutes) if verify else []
     verification = {"ok": all(item["ok"] for item in checks), "checks": checks} if verify else {"ok": None, "checks": [], "skipped": True}
     result = {
         "engine_requested": requested,
@@ -1034,6 +1560,24 @@ def _connect(args: argparse.Namespace, fallback_base_url: str | None = None) -> 
     return settings, client, config
 
 
+_SECRET_FIELD_RE = re.compile(r"(api[_-]?key|access[_-]?token|^token$|secret|password|credential|authorization|bearer)", re.IGNORECASE)
+
+
+def _scrub_secret_fields(value: Any) -> Any:
+    """防御性脱敏：即使后端诊断字段误把密钥带出来，输出里也替换为 ***（布尔/数字保留）。"""
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for key, item in value.items():
+            if _SECRET_FIELD_RE.search(str(key)) and not isinstance(item, (bool, int, float, type(None))):
+                cleaned[key] = "***"
+            else:
+                cleaned[key] = _scrub_secret_fields(item)
+        return cleaned
+    if isinstance(value, list):
+        return [_scrub_secret_fields(item) for item in value]
+    return value
+
+
 def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
     settings = load_settings(args)
     client = ApiClient(settings)
@@ -1049,6 +1593,53 @@ def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
     except ServiceError as exc:
         raise ServiceError(exc.message, hint=start_hint(settings), details={"root": str(settings.root) if settings.root else None, "base_url": settings.base_url}) from exc
     config = client.get("/config", timeout=10)
+    diagnostics: dict[str, Any] | None = None
+    diagnostics_meta: dict[str, Any] = {"available": False}
+    try:
+        raw_diagnostics = client.get("/diagnostics", timeout=15)
+        if isinstance(raw_diagnostics, dict):
+            diagnostics = raw_diagnostics
+        else:
+            diagnostics_meta = {"available": False, "reason": "后端 /api/diagnostics 返回了非对象响应。"}
+            warnings.append("后端诊断接口返回格式异常，已按原有检查项继续。")
+    except ServiceError as exc:
+        status = int((exc.details or {}).get("status") or 0)
+        if status == 404:
+            diagnostics_meta = {"available": False, "reason": "后端未提供 /api/diagnostics（旧版 WhimNote）；已按原有检查项继续。"}
+        else:
+            diagnostics_meta = {"available": False, "reason": f"诊断接口调用失败：{exc.message}"}
+            warnings.append(f"无法读取后端诊断信息：{exc.message}")
+    if diagnostics is not None:
+        diagnostics_meta = {
+            "available": True,
+            "ok": diagnostics.get("ok"),
+            "version": diagnostics.get("version"),
+            "generated_at": diagnostics.get("generated_at"),
+            "runtime": _scrub_secret_fields(diagnostics.get("runtime") or {}),
+            "config": _scrub_secret_fields(diagnostics.get("config") or {}),
+        }
+        for item in diagnostics.get("checks") or []:
+            if isinstance(item, dict):
+                checks.append(item)
+        for item in diagnostics.get("warnings") or []:
+            text = str(item).strip()
+            if text and text not in warnings:
+                warnings.append(text)
+        for item in checks:
+            if not isinstance(item, dict) or item.get("ok"):
+                continue
+            severity = str(item.get("severity") or "").lower()
+            message_text = str(item.get("message") or "").strip()
+            if severity in ("error", "warn", "warning") and message_text:
+                if any(message_text in existing for existing in warnings):
+                    continue
+                note = f"后端诊断项未通过（{item.get('name')}）：{message_text}"
+                if note not in warnings:
+                    warnings.append(note)
+    deduped_warnings: list[str] = []
+    for item in warnings:
+        if item not in deduped_warnings:
+            deduped_warnings.append(item)
     summary_cfg = config.get("summary") or {}
     llm_cfg = config.get("llm") or {}
     result = {
@@ -1065,17 +1656,23 @@ def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
             "min_records": summary_cfg.get("min_records"),
             "default_auto_seconds": summary_cfg.get("default_auto_seconds"),
             "auto_options": summary_cfg.get("auto_options"),
+            "direct_max_tokens": summary_cfg.get("direct_max_tokens"),
+            "map_max_tokens": summary_cfg.get("map_max_tokens"),
+            "reduce_max_tokens": summary_cfg.get("reduce_max_tokens"),
+            "reduce_fanout": summary_cfg.get("reduce_fanout"),
         },
         "llm": {
             "configured": llm_cfg.get("configured"),
             "mock": llm_cfg.get("mock"),
             "model_fast": llm_cfg.get("model_fast"),
             "model_strong": llm_cfg.get("model_strong"),
+            "context_window": llm_cfg.get("context_window"),
         },
         "capabilities": config.get("capabilities") or {},
         "limits": config.get("limits") or {},
+        "diagnostics": diagnostics_meta,
         "checks": checks,
-        "warnings": warnings,
+        "warnings": deduped_warnings,
     }
     return result
 
@@ -1094,6 +1691,8 @@ def cmd_sessions(args: argparse.Namespace) -> dict[str, Any]:
             "draft_version": item.get("draft_version"),
             "auto_summary_seconds": item.get("auto_summary_seconds"),
             "context": item.get("context"),
+            "continued_from": item.get("continued_from") or None,
+            "continued_from_title": item.get("continued_from_title") or None,
             "started_at": item.get("started_at"),
             "archived_at": item.get("archived_at"),
         })
@@ -1121,6 +1720,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         "head_seq": body.get("head_seq"),
         "summarizing": bool(body.get("summarizing")),
         "summary_job_status": body.get("summary_job_status"),
+        "summary_job": body.get("summary_job"),
         "auto_summary_seconds": body.get("auto_summary_seconds"),
         "summary": _summary_view(artifact),
         "versions": body.get("versions") or [],
@@ -1165,6 +1765,7 @@ def cmd_record(args: argparse.Namespace) -> dict[str, Any]:
         title=title,
         context=context,
         archive_current=bool(getattr(args, "archive_current", False)),
+        continue_from=None,
     )
     uploaded = _upload_attachments(client, attachments)
     response = _send_message(client, str(session["id"]), text, uploaded)
@@ -1175,7 +1776,7 @@ def cmd_record(args: argparse.Namespace) -> dict[str, Any]:
         "command": "record",
         "session": _compact_session(session_after),
         "session_action": action,
-        "message": {"id": message.get("id"), "seq": message.get("seq"), "kind": message.get("kind")},
+        "message": _message_view(message),
         "attachments": [{"filename": item.get("filename"), "usage_mode": item.get("usage_mode")} for item in uploaded],
         "warnings": warnings,
     }
@@ -1231,6 +1832,8 @@ def _listening_view(state: dict[str, Any], state_path: Path) -> dict[str, Any]:
         "title": state.get("title"),
         "title_auto": bool(state.get("title_auto")),
         "context": state.get("context"),
+        "continued_from": state.get("continued_from") or None,
+        "continued_from_title": state.get("continued_from_title") or None,
         "started_at": state.get("started_at"),
         "updated_at": state.get("updated_at"),
         "ended_at": state.get("ended_at"),
@@ -1331,6 +1934,13 @@ def cmd_listen_start(args: argparse.Namespace) -> dict[str, Any]:
         raise UsageError("--session-id 与 --new 不能同时使用。")
     if getattr(args, "session_id", None) and getattr(args, "archive_current", False):
         raise UsageError("--session-id 与 --archive-current 不能同时使用。")
+    continue_from = (getattr(args, "continue_from", None) or "").strip() or None
+    if getattr(args, "session_id", None) and continue_from:
+        raise UsageError(
+            "--continue-from 仅用于新建监听，不能与 --session-id 同时使用。",
+            hint="要接着已有纪要记录用 --session-id；要继承上一场并新建用 --new --continue-from <id>。",
+        )
+    create_new = bool(getattr(args, "new", False)) or bool(continue_from)
 
     # 读状态后再决定默认 base_url（续听时沿用开始时的服务地址）
     resume_hint_id = getattr(args, "session_id", None) or (active_state.get("session_id") if active_state and not getattr(args, "new", False) else None)
@@ -1364,12 +1974,18 @@ def cmd_listen_start(args: argparse.Namespace) -> dict[str, Any]:
         resumed = bool(active_state and active_state.get("session_id") == session_id)
         title_auto = bool(resumed and active_state.get("title_auto")) if active_state else False
         action = {"mode": "resumed" if resumed else "appended", "archived_session_id": None}
-    elif getattr(args, "new", False):
+    elif create_new:
         title = (getattr(args, "title", None) or "").strip() or (_derive_title(initial_text_for_title) if initial_text_for_title else "") or "未命名纪要"
         title_auto = not bool((getattr(args, "title", None) or "").strip()) and not bool(initial_text_for_title)
         context = (getattr(args, "context", None) or "").strip() or None
         session, action, session_warnings = _resolve_target_session(
-            client, session_id=None, new=True, title=title, context=context, archive_current=bool(args.archive_current)
+            client,
+            session_id=None,
+            new=True,
+            title=title,
+            context=context,
+            archive_current=bool(args.archive_current),
+            continue_from=continue_from,
         )
         action["mode"] = "created"
         warnings.extend(session_warnings)
@@ -1416,6 +2032,8 @@ def cmd_listen_start(args: argparse.Namespace) -> dict[str, Any]:
         "title": title_now,
         "title_auto": bool(title_auto),
         "context": session.get("context"),
+        "continued_from": session.get("continued_from") or None,
+        "continued_from_title": session.get("continued_from_title") or None,
         "base_url": settings.base_url,
         "started_at": new_state.get("started_at") or now_ts,
         "records": int(session.get("head_seq") or 0),
@@ -1453,6 +2071,7 @@ def cmd_listen_start(args: argparse.Namespace) -> dict[str, Any]:
         "listening": _listening_view(new_state, state_path),
         "session": _compact_session(session),
         "session_action": action,
+        "continued_from": _continue_view(new_state),
         "resumed": resumed,
         "initial_record": initial_record,
         "controls": _listen_controls(state_path),
@@ -1679,11 +2298,587 @@ def cmd_listen_finish(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+# --------------------------------------------------------------------------- #
+# v0.5: URL import, labels, JSONL backup/restore, events, checkpoint
+# --------------------------------------------------------------------------- #
+
+
+def _error_status(exc: SkillError) -> int:
+    try:
+        return int((exc.details or {}).get("status") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_version(value: str | None) -> tuple[int, ...]:
+    parts = re.findall(r"\d+", str(value or ""))
+    return tuple(int(part) for part in parts[:4])
+
+
+def _version_at_least(value: str | None, minimum: str) -> bool:
+    current = _parse_version(value)
+    wanted = _parse_version(minimum)
+    if not current:
+        return False
+    return current >= wanted
+
+
+def _find_message_id_by_seq(client: ApiClient, session_id: str, seq: int) -> str | None:
+    preview = client.get(f"/sessions/{session_id}/preview")
+    for message in preview.get("raw_messages") or []:
+        if isinstance(message, dict) and message.get("seq") == seq and message.get("id"):
+            return str(message["id"])
+    try:
+        query = urlencode({"session_id": session_id})
+        body = client.get(f"/messages?{query}&limit=500")
+    except SkillError:
+        return None
+    for message in body.get("items") or []:
+        if isinstance(message, dict) and message.get("seq") == seq and message.get("id"):
+            return str(message["id"])
+    return None
+
+
+def _map_import_url_error(exc: ServiceError, created_session: dict[str, Any] | None = None) -> SkillError:
+    status = _error_status(exc)
+    details = dict(exc.details or {})
+    if created_session:
+        details.setdefault("session_id", created_session.get("id"))
+    if status == 400:
+        return UsageError(
+            f"URL 剪藏请求被拒绝：{exc.message}",
+            hint="请检查链接是否为可公开访问的 http(s) 网页、URL 剪藏是否开启，或目标纪要是否仍在进行中。",
+            details=details,
+        )
+    if status == 409:
+        return UsageError(
+            f"URL 剪藏出现会话状态冲突：{exc.message}",
+            hint="先用 sessions 查看进行中的纪要，再决定追加、归档新建或另选目标。",
+            details=details,
+        )
+    if status in (404, 405):
+        return ServiceError(
+            exc.message,
+            hint="当前 WhimNote 后端可能不支持 URL 剪藏（需要 0.5.0+），或目标纪要不存在。",
+            details=details,
+        )
+    if status == 413:
+        return UsageError(
+            f"页面内容超过 URL 剪藏上限：{exc.message}",
+            hint="可改用文字/文件记录，或调整后端 URL_IMPORT_MAX_CHARS。",
+            details=details,
+        )
+    if status == 422:
+        return UsageError(
+            f"链接没有可提取的正文：{exc.message}",
+            hint="请确认页面可公开访问，或改为手动粘贴正文/上传文件；不要编造正文。",
+            details=details,
+        )
+    if status == 502:
+        hint = "网页抓取或正文抽取失败：请检查链接是否可访问、稍后重试，或改用文字/文件记录。"
+        if created_session:
+            hint += f" 新纪要已创建（session_id={created_session.get('id')}），可重试 import-url --session-id 或继续用该纪要记录。"
+        return ServiceError(exc.message, hint=hint, details=details)
+    return ServiceError(exc.message, details=details)
+
+
+def cmd_import_url(args: argparse.Namespace) -> dict[str, Any]:
+    raw_url = (getattr(args, "url", None) or "").strip()
+    parsed = urlparse(raw_url)
+    if not raw_url or parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise UsageError(
+            f"URL 不合法：{raw_url!r}",
+            hint="只支持 http:// 或 https:// 的网页链接；不要传本地路径或其它协议。",
+            details={"url": raw_url},
+        )
+    session_id = (getattr(args, "session_id", None) or "").strip() or None
+    new_flag = bool(getattr(args, "new", False))
+    archive_current = bool(getattr(args, "archive_current", False))
+    continue_from = (getattr(args, "continue_from", None) or "").strip() or None
+    if session_id and new_flag:
+        raise UsageError("--session-id 与 --new 不能同时使用。")
+    if session_id and archive_current:
+        raise UsageError("--session-id 与 --archive-current 不能同时使用。")
+    if session_id and continue_from:
+        raise UsageError("--continue-from 仅用于新建，不能与 --session-id 同时使用。")
+    if archive_current and not (new_flag or continue_from):
+        raise UsageError(
+            "--archive-current 需要与 --new（或 --continue-from）一起使用。",
+            hint="不传 --session-id/--new 时沿用后端路由，不会归档当前纪要。",
+        )
+    create_new = new_flag or bool(continue_from)
+    user_title = (getattr(args, "title", None) or "").strip()
+    context = (getattr(args, "context", None) or "").strip() or None
+    _, client, config = _connect(args)
+    capabilities = config.get("capabilities") or {}
+    if "url_import" not in capabilities:
+        try:
+            health = client.get("/health", timeout=10)
+        except SkillError:
+            health = {}
+        version = str((health or {}).get("version") or "") if isinstance(health, dict) else ""
+        if version and not _version_at_least(version, "0.5.0"):
+            raise ServiceError(
+                f"当前 WhimNote 后端版本为 {version}，不支持 URL 剪藏（需要 0.5.0+）。",
+                hint="请升级 WhimNote 后端后重试，或改用文字/文件记录。",
+                details={"version": version},
+            )
+    elif capabilities.get("url_import") is False:
+        raise UsageError(
+            "URL 剪藏已在后端关闭（URL_IMPORT_ENABLED=0）。",
+            hint="请让用户在 .env 开启 URL_IMPORT_ENABLED=1 并重启后端，或改用文字/文件记录。",
+        )
+    warnings: list[str] = []
+    session: dict[str, Any] | None = None
+    action: dict[str, Any]
+    payload: dict[str, Any] = {"url": raw_url}
+    if session_id:
+        session, action, session_warnings = _resolve_target_session(
+            client,
+            session_id=session_id,
+            new=False,
+            title=user_title,
+            context=context,
+            archive_current=False,
+        )
+        warnings.extend(session_warnings)
+        payload["session_id"] = session_id
+        if user_title:
+            payload["title"] = user_title
+    elif create_new:
+        title = user_title or _title_from_url(raw_url)
+        session, action, session_warnings = _resolve_target_session(
+            client,
+            session_id=None,
+            new=True,
+            title=title,
+            context=context,
+            archive_current=archive_current,
+            continue_from=continue_from,
+        )
+        warnings.extend(session_warnings)
+        payload["session_id"] = str(session.get("id"))
+    else:
+        action = {"mode": "auto", "archived_session_id": None}
+        if user_title:
+            payload["title"] = user_title
+    created_session = session if action.get("mode") == "created" else None
+    try:
+        response = client.post("/import/url", payload, timeout=max(120.0, float(args.timeout)))
+    except ServiceError as exc:
+        raise _map_import_url_error(exc, created_session=created_session) from exc
+    raw_message = response.get("message") if isinstance(response.get("message"), dict) else {}
+    raw_session = response.get("session") if isinstance(response.get("session"), dict) else None
+    out_session: dict[str, Any] | None = raw_session or session
+    if created_session and out_session is not None:
+        if not out_session.get("continued_from") and created_session.get("continued_from"):
+            out_session = {
+                **out_session,
+                "continued_from": created_session.get("continued_from"),
+                "continued_from_title": created_session.get("continued_from_title"),
+            }
+    if action.get("mode") == "auto":
+        if out_session is not None:
+            action = {"mode": "auto", "archived_session_id": None, "routed_to": "active_session"}
+        else:
+            action = {"mode": "auto", "archived_session_id": None, "routed_to": "unassigned"}
+    source_raw = response.get("source") if isinstance(response.get("source"), dict) else {}
+    source = {
+        "url": source_raw.get("url") or raw_url,
+        "final_url": source_raw.get("final_url") or None,
+        "title": source_raw.get("title") or None,
+        "excerpt": source_raw.get("excerpt") or "",
+        "chars": source_raw.get("chars"),
+        "truncated": bool(source_raw.get("truncated")),
+    }
+    if source["truncated"]:
+        warnings.append("页面正文超过长度上限，已截断保存；原始记录中保留了来源链接，可回原页面查看全文。")
+    for item in response.get("warnings") or []:
+        text = str(item).strip()
+        if text and text not in warnings:
+            warnings.append(text)
+    return {
+        "ok": True,
+        "command": "import-url",
+        "skill_version": VERSION,
+        "session_action": action,
+        "session": _compact_session(out_session) if out_session else None,
+        "message": _message_view(raw_message),
+        "source": source,
+        "continued_from": _continue_view(out_session or created_session),
+        "warnings": warnings,
+    }
+
+
+def cmd_label(args: argparse.Namespace) -> dict[str, Any]:
+    message_id = (getattr(args, "message_id", None) or "").strip() or None
+    session_id = (getattr(args, "session_id", None) or "").strip() or None
+    seq = getattr(args, "seq", None)
+    if message_id and (session_id or seq is not None):
+        raise UsageError("--message-id 与 --session-id/--seq 不能同时使用。")
+    if session_id and seq is None:
+        raise UsageError("使用 --session-id 时还需 --seq N 指定消息序号。")
+    if seq is not None and not session_id:
+        raise UsageError("--seq 需要与 --session-id 一起使用。")
+    if not message_id and not session_id:
+        raise UsageError("需要 --message-id ID，或 --session-id ID 与 --seq N。", hint="先用 status / events 找到消息 ID 或 seq。")
+    if seq is not None:
+        try:
+            seq_int = int(seq)
+        except (TypeError, ValueError):
+            raise UsageError(f"--seq 必须是正整数：{seq!r}") from None
+        if seq_int <= 0:
+            raise UsageError("--seq 必须是正整数（从 1 开始）。")
+        seq = seq_int
+    raw_labels = getattr(args, "labels", None)
+    if raw_labels is None:
+        raise UsageError("需要 --labels：逗号分隔标签（如 decision,key）；清空用 --labels '' 或只写 --labels。")
+    _, client, config = _connect(args)
+    allowed = _label_options(config)
+    labels = _parse_labels(raw_labels, allowed)
+    target_message_id = message_id
+    if session_id and target_message_id is None:
+        target_message_id = _find_message_id_by_seq(client, session_id, int(seq))
+        if not target_message_id:
+            raise UsageError(
+                f"纪要 {session_id} 中没有 seq={seq} 的消息。",
+                hint="运行 status 或 events 核对 seq；seq 从 1 开始且只存在于纪要内消息。",
+                details={"session_id": session_id, "seq": seq},
+            )
+    assert target_message_id is not None
+    try:
+        response = client.put(f"/messages/{target_message_id}/labels", {"labels": labels}, timeout=60)
+    except ServiceError as exc:
+        status = _error_status(exc)
+        if status == 400:
+            raise UsageError(
+                f"标签设置被后端拒绝：{exc.message}",
+                hint=f"可用标签：{', '.join(allowed)}；清空用 --labels ''。",
+                details=exc.details,
+            ) from exc
+        if status == 404:
+            detail_text = str((exc.details or {}).get("detail") or exc.message)
+            if "消息不存在" in detail_text or "message not found" in detail_text.lower():
+                raise UsageError(
+                    f"消息不存在：{target_message_id}",
+                    hint="运行 status 或 events 确认消息 ID / seq。",
+                    details=exc.details,
+                ) from exc
+            raise ServiceError(
+                exc.message,
+                hint="当前后端可能不支持消息标签（需要 WhimNote 0.5.0+），或消息不存在。",
+                details=exc.details,
+            ) from exc
+        raise
+    message = response.get("message") if isinstance(response.get("message"), dict) else {}
+    if not message.get("id"):
+        message = {**message, "id": target_message_id, "labels": list(labels)}
+    message_view = _message_view(message)
+    return {
+        "ok": True,
+        "command": "label",
+        "message": message_view,
+        "labels": message_view.get("labels") or labels,
+        "warnings": [],
+    }
+
+
+def cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
+    session_id = (getattr(args, "session_id", None) or "").strip()
+    if not session_id:
+        raise UsageError("--session-id 不能为空。")
+    raw_out = (getattr(args, "out", None) or "").strip()
+    if not raw_out:
+        raise UsageError("--out 不能为空（备份文件路径或目录）。")
+    _, client, _ = _connect(args)
+    session = client.get(f"/sessions/{session_id}").get("session") or {}
+    include_files = not bool(getattr(args, "no_files", False))
+    query = urlencode({"include_files": 1 if include_files else 0})
+    try:
+        payload, headers = client.get_raw(
+            f"/sessions/{session_id}/export/jsonl?{query}", timeout=max(180.0, float(args.timeout))
+        )
+    except ServiceError as exc:
+        if _error_status(exc) == 404:
+            raise ServiceError(
+                exc.message,
+                hint="当前后端可能不支持 JSONL 会话备份（需要 WhimNote 0.5.0+），或纪要不存在。",
+                details=exc.details,
+            ) from exc
+        raise
+    warnings: list[str] = []
+    stats = _jsonl_stats(payload)
+    if stats.get("parsed", 0) == 0:
+        raise ServiceError(
+            "后端返回的备份内容不是有效 JSONL（未解析到任何事件），未写入文件。",
+            hint="请确认纪要状态与后端版本后重试。",
+            details={"session_id": session_id, "bytes": len(payload)},
+        )
+    if stats.get("invalid_lines"):
+        warnings.append(f"备份中有 {stats['invalid_lines']} 行不是有效 JSONL（文件已原样保存，统计时跳过）。")
+    if not stats.get("header_ok"):
+        warnings.append("备份首行不是 session 事件或 format 不是 whimnote-session；文件可能不是标准 WhimNote 会话备份。")
+    title_part = re.sub(r'[\\/:*?"<>|\r\n]+', "_", str(session.get("title") or "会话")).strip()[:40] or "会话"
+    fallback_name = f"{time.strftime('%Y-%m-%d')}_{title_part}_{session_id[-6:]}_会话备份.jsonl"
+    filename = _filename_from_disposition(headers.get("content-disposition"), fallback_name)
+    target = _resolve_backup_target(raw_out, filename)
+    temp = target.with_name(target.name + f".part-{uuid.uuid4().hex[:6]}")
+    try:
+        temp.write_bytes(payload)
+        os.replace(temp, target)
+    finally:
+        if temp.exists():
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+    abs_path = str(target.resolve())
+    return {
+        "ok": True,
+        "command": "backup",
+        "session_id": session_id,
+        "session": _compact_session(session),
+        "path": abs_path,
+        "file": abs_path,
+        "filename": target.name,
+        "bytes": len(payload),
+        "include_files": include_files,
+        "stats": stats,
+        "warnings": warnings,
+    }
+
+
+def cmd_restore(args: argparse.Namespace) -> dict[str, Any]:
+    raw_file = (getattr(args, "file", None) or "").strip()
+    if not raw_file:
+        raise UsageError("--file 不能为空。")
+    file_path = Path(raw_file).expanduser()
+    if not file_path.is_absolute():
+        file_path = (Path.cwd() / file_path).resolve()
+    if not file_path.is_file():
+        raise UsageError(f"备份文件不存在：{file_path}")
+    activate = bool(getattr(args, "activate", False))
+    archive_current = bool(getattr(args, "archive_current", False))
+    if archive_current and not activate:
+        raise UsageError(
+            "--archive-current 需要与 --activate 一起使用。",
+            hint="只导入为归档纪要时不需要 --archive-current；要把导入的纪要设为进行中并归档当前纪要，请同时传 --activate --archive-current。",
+        )
+    try:
+        payload = file_path.read_bytes()
+    except OSError as exc:
+        raise UsageError(f"无法读取备份文件：{file_path}（{exc}）") from exc
+    if not payload.strip():
+        raise UsageError(f"备份文件为空：{file_path}")
+    try:
+        text = payload.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise UsageError(f"备份文件不是 UTF-8 文本 JSONL：{file_path}") from exc
+    first_event: Any = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            first_event = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise UsageError(
+                f"备份文件首行不是有效 JSON：{exc}",
+                hint="请使用 backup 或 WhimNote 导出的 *_会话备份.jsonl。",
+                details={"file": str(file_path)},
+            ) from exc
+        break
+    if not isinstance(first_event, dict) or first_event.get("type") != "session":
+        raise UsageError(
+            "不是 WhimNote 会话备份 JSONL（首行缺少 type=session 事件）。",
+            hint="请选择由 WhimNote 0.5.0+ 导出的 *_会话备份.jsonl。",
+            details={"file": str(file_path)},
+        )
+    fmt = first_event.get("format")
+    if fmt and fmt != "whimnote-session":
+        raise UsageError(f"不支持的备份格式：{fmt!r}。", hint="期望 format=whimnote-session。")
+    _, client, config = _connect(args)
+    limits = config.get("limits") or {}
+    max_mb = limits.get("import_max_mb") if isinstance(limits, dict) else None
+    try:
+        if max_mb and len(payload) > float(max_mb) * 1024 * 1024:
+            raise UsageError(
+                f"备份文件超过导入上限（{float(max_mb):g} MB）：{len(payload) / 1024 / 1024:.1f} MB。",
+                hint="可先用 backup --no-files 导出不含附件的较小备份，或调大后端 IMPORT_MAX_MB。",
+            )
+    except (TypeError, ValueError):
+        pass
+    query = urlencode({"activate": 1 if activate else 0, "archive_current": 1 if archive_current else 0})
+    try:
+        response = client.post_raw(
+            f"/sessions/import?{query}",
+            payload,
+            content_type="application/x-ndjson; charset=utf-8",
+            timeout=max(180.0, float(args.timeout)),
+        )
+    except ServiceError as exc:
+        status = _error_status(exc)
+        if status == 409:
+            active_sessions: list[dict[str, Any]] = []
+            try:
+                items = client.get("/sessions").get("items") or []
+                active_sessions = [_compact_session(item) for item in items if item.get("status") == "active"]
+            except SkillError:
+                pass
+            raise DecisionRequired(
+                "已有进行中的纪要，导入并激活会发生单 active 冲突；本次未导入任何内容。",
+                hint="请询问用户：保留当前纪要（去掉 --activate，只导入为归档纪要），或明确同意归档当前纪要后导入并激活（--activate --archive-current）。",
+                details={
+                    "active_sessions": active_sessions,
+                    "options": [
+                        {"action": "import_archived", "flag": "去掉 --activate（仅导入为归档纪要）"},
+                        {"action": "archive_current_and_activate", "flag": "--activate --archive-current"},
+                    ],
+                    "backend_detail": (exc.details or {}).get("detail"),
+                },
+            ) from exc
+        if status in (400, 413):
+            raise UsageError(
+                f"备份文件被后端拒绝：{exc.message}",
+                hint="请确认文件是完整的 WhimNote 会话备份 JSONL，且未超过导入大小上限。",
+                details=exc.details,
+            ) from exc
+        if status == 404:
+            raise ServiceError(
+                exc.message,
+                hint="当前后端可能不支持 JSONL 会话导入（需要 WhimNote 0.5.0+）。",
+                details=exc.details,
+            ) from exc
+        raise
+    session = response.get("session") if isinstance(response.get("session"), dict) else {}
+    stats_raw = response.get("stats")
+    stats = stats_raw if isinstance(stats_raw, dict) and stats_raw else _jsonl_stats(payload)
+    warnings = [str(item).strip() for item in (response.get("warnings") or []) if str(item).strip()]
+    return {
+        "ok": True,
+        "command": "restore",
+        "file": str(file_path),
+        "bytes": len(payload),
+        "session": _compact_session(session),
+        "session_action": {
+            "mode": "restored",
+            "activated": activate,
+            "archived_current": archive_current,
+        },
+        "stats": stats,
+        "warnings": warnings,
+    }
+
+
+def cmd_events(args: argparse.Namespace) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    session_id = (getattr(args, "session_id", None) or "").strip() or None
+    if session_id:
+        params["session_id"] = session_id
+    after_id = getattr(args, "after_id", None)
+    if after_id is not None:
+        try:
+            after_int = int(after_id)
+        except (TypeError, ValueError):
+            raise UsageError(f"--after-id 必须是 >= 0 的整数：{after_id!r}") from None
+        if after_int < 0:
+            raise UsageError("--after-id 必须 >= 0。")
+        params["after_id"] = after_int
+    limit = getattr(args, "limit", None)
+    if limit is not None:
+        try:
+            limit_int = int(limit)
+        except (TypeError, ValueError):
+            raise UsageError(f"--limit 必须是 1–500 的整数：{limit!r}") from None
+        if not (1 <= limit_int <= 500):
+            raise UsageError("--limit 需在 1–500 之间。")
+        params["limit"] = limit_int
+    _, client, _ = _connect(args)
+    path = "/events/recent" + (f"?{urlencode(params)}" if params else "")
+    try:
+        body = client.get(path, timeout=60)
+    except ServiceError as exc:
+        if _error_status(exc) == 404:
+            raise ServiceError(
+                exc.message,
+                hint="当前后端可能不支持 /api/events/recent（需要 WhimNote 0.5.0+）。",
+                details=exc.details,
+            ) from exc
+        raise
+    events_raw = body.get("events") if isinstance(body, dict) else []
+    events = events_raw if isinstance(events_raw, list) else []
+    return {
+        "ok": True,
+        "command": "events",
+        "session_id": session_id,
+        "events": events,
+        "count": len(events),
+        "latest_id": body.get("latest_id") if isinstance(body, dict) else None,
+        "warnings": [],
+    }
+
+
+def cmd_checkpoint(args: argparse.Namespace) -> dict[str, Any]:
+    session_id = (getattr(args, "session_id", None) or "").strip()
+    if not session_id:
+        raise UsageError("--session-id 不能为空。")
+    _, client, _ = _connect(args)
+    force = bool(getattr(args, "force", False))
+    try:
+        response = client.post(
+            f"/sessions/{session_id}/checkpoint", {"force": force}, timeout=max(120.0, float(args.timeout))
+        )
+    except ServiceError as exc:
+        status = _error_status(exc)
+        if status in (400, 409):
+            raise UsageError(
+                f"无法生成 checkpoint：{exc.message}",
+                hint="纪要可能已归档、记录不足，或正被其它任务占用；可先 status 查看后再试。",
+                details=exc.details,
+            ) from exc
+        if status == 404:
+            raise ServiceError(
+                exc.message,
+                hint="纪要不存在，或当前后端不支持 checkpoint（需要 WhimNote 0.5.0+）。",
+                details=exc.details,
+            ) from exc
+        if status == 502:
+            raise ServiceError(
+                exc.message,
+                hint="生成 checkpoint 的模型调用失败；可稍后重试（continue_from 通常会自动回退确定性要点，或稍后重新 checkpoint）。",
+                details=exc.details,
+            ) from exc
+        raise
+    session = response.get("session") if isinstance(response.get("session"), dict) else {}
+    if not session:
+        try:
+            session = client.get(f"/sessions/{session_id}").get("session") or {}
+        except SkillError:
+            session = {}
+    checkpoint = _checkpoint_view(response.get("checkpoint"))
+    warnings: list[str] = []
+    if checkpoint is None:
+        warnings.append("后端未返回 checkpoint（可能记录不足或无需生成）；可稍后重试。")
+    return {
+        "ok": True,
+        "command": "checkpoint",
+        "session": _compact_session(session),
+        "checkpoint": checkpoint,
+        "warnings": warnings,
+    }
+
+
 def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
     settings, client, config = _connect(args)
     min_records = int(((config.get("summary") or {}).get("min_records")) or DEFAULT_MIN_RECORDS)
     if getattr(args, "session_id", None) and getattr(args, "archive_current", False):
         raise UsageError("--session-id 与 --archive-current 不能同时使用（前者追加，后者归档新建）。")
+    continue_from = (getattr(args, "continue_from", None) or "").strip() or None
+    if continue_from and getattr(args, "session_id", None):
+        raise UsageError(
+            "--continue-from 仅用于新建纪要，不能与 --session-id 同时使用。",
+            hint="追加到已有纪要请去掉 --continue-from；继承上一场请去掉 --session-id（可加 --archive-current 归档当前纪要）。",
+        )
     batch = load_batch_input(args, config, min_records=min_records)
     warnings = list(batch.warnings)
     session, action, session_warnings = _resolve_target_session(
@@ -1693,6 +2888,7 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
         title=batch.title,
         context=batch.context,
         archive_current=bool(getattr(args, "archive_current", False)),
+        continue_from=continue_from,
     )
     warnings.extend(session_warnings)
     session_id = str(session["id"])
@@ -1744,6 +2940,7 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
         "skill_version": VERSION,
         "session": _compact_session(summary_session),
         "session_action": action,
+        "continued_from": _continue_view(summary_session),
         "records": {
             "input_source": batch.source,
             "split": batch.split,
@@ -1812,6 +3009,7 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         raise UsageError(f"要校验的文件不存在：{file_path}")
     html_text = file_path.read_text(encoding="utf-8", errors="replace")
     preview: dict[str, Any] | None = None
+    minutes: dict[str, Any] | None = None
     session: dict[str, Any] = {}
     engine_used = "ai" if args.engine == "ai" else "standard"
     warnings: list[str] = []
@@ -1819,9 +3017,10 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         _, client, _ = _connect(args)
         session = client.get(f"/sessions/{args.session_id}").get("session") or {}
         preview = client.get(f"/sessions/{args.session_id}/preview")
+        minutes = client.get(f"/sessions/{args.session_id}/minutes")
     else:
-        warnings.append("未提供 --session-id，只做了结构与离线自包含校验，未逐条核对原始记录/配图。")
-    checks = verify_export(html_text, preview, engine_used=engine_used, session=session)
+        warnings.append("未提供 --session-id，只做了结构与离线自包含校验，未逐条核对原始记录/配图/来源引用与来源链接。")
+    checks = verify_export(html_text, preview, engine_used=engine_used, session=session, minutes=minutes)
     ok = all(item["ok"] for item in checks)
     result = {
         "ok": True,
@@ -1859,7 +3058,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = _JsonArgumentParser(
         prog="whimnote.py",
-        description="WhimNote agent skill CLI: interactive listen mode, plus batch record -> summarize -> export -> verify.",
+        description="WhimNote agent skill CLI (skill 0.3.0 for WhimNote 0.5+): interactive listen mode, batch record -> summarize -> export -> verify, URL clipping, labels, JSONL backup/restore, events and checkpoints.",
     )
     parser.add_argument("--version", action="version", version=f"whimnote-minutes-skill {VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1880,6 +3079,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--context", default=None, help="背景/主题（新建时使用，引导总结）")
     p.add_argument("--session-id", default=None, help="追加到已有进行中纪要，而不是新建")
     p.add_argument("--archive-current", action="store_true", help="新建前归档当前进行中的纪要（会改变现有纪要状态）")
+    p.add_argument("--continue-from", default=None, help="仅新建时可用：继承指定纪要的 checkpoint 要点作为新纪要背景（不能与 --session-id 同用）")
     p.add_argument("--engine", choices=["standard", "ai"], default="standard", help="导出排版：standard 稳定快速；ai 由大模型编排标签页与版式")
     p.add_argument("--fallback-standard", action="store_true", help="AI 排版失败时自动回退标准排版")
     p.add_argument("--out", default=None, help="导出文件输出目录（默认 ./whimnote-exports）")
@@ -1901,6 +3101,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--usage", choices=["auto", "source", "illustration"], default="auto", help="图片用途（默认 auto）")
     p.set_defaults(func=cmd_record)
 
+    p = sub.add_parser("import-url", parents=[common], help="剪藏一个网页链接：抓取正文并保存为一条记录（可加入进行中纪要/新建/随笔记）")
+    p.add_argument("--url", required=True, help="http(s) 网页链接")
+    p.add_argument("--title", default=None, help="与 --new 同用时是新纪要标题（缺省「链接剪藏：host」）；否则作为剪藏条目的标题/来源标题覆盖（可配合 --session-id 或自动路由）")
+    p.add_argument("--session-id", default=None, help="追加到指定进行中纪要")
+    p.add_argument("--new", action="store_true", help="新建纪要并导入该链接（已有 active 时需 --archive-current）")
+    p.add_argument("--context", default=None, help="新建时的背景/主题")
+    p.add_argument("--archive-current", action="store_true", help="新建前归档当前进行中的纪要（必须经用户明确同意）")
+    p.add_argument("--continue-from", default=None, help="新建时继承指定纪要的 checkpoint 要点（不能与 --session-id 同用）")
+    p.set_defaults(func=cmd_import_url)
+
+    p = sub.add_parser("label", parents=[common], help="给消息设置标签（decision/action/evidence/key/question；空 labels 清空）")
+    p.add_argument("--message-id", default=None, help="目标消息 ID")
+    p.add_argument("--session-id", default=None, help="目标纪要 ID（与 --seq 一起定位消息）")
+    p.add_argument("--seq", type=int, default=None, help="纪要内消息序号（从 1 开始；需配合 --session-id）")
+    p.add_argument("--labels", nargs="?", const="", default=None, help="逗号分隔的标签，如 decision,key；清空用 --labels '' 或只写 --labels（兼容 PowerShell 丢弃空参数）；省略 --labels 报参数错误")
+    p.set_defaults(func=cmd_label)
+
     p = sub.add_parser("summarize", parents=[common], help="等待/确保当前记录已有最新总结")
     p.add_argument("--session-id", required=True, help="纪要 ID")
     p.add_argument("--refresh", action="store_true", help="强制从头重新总结（生成新版本）")
@@ -1919,6 +3136,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--session-id", default=None, help="对应纪要 ID（强烈建议提供以逐条核对原始输入与配图）")
     p.add_argument("--engine", choices=["standard", "ai"], default="standard", help="该文件使用的排版引擎（ai 时额外检查 AI 标记）")
     p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("backup", parents=[common], help="下载某场纪要的 JSONL 会话备份（可含附件 base64），不覆盖旧文件")
+    p.add_argument("--session-id", required=True, help="纪要 ID")
+    p.add_argument("--out", required=True, help="输出文件路径（*.jsonl）或目录；目录时使用服务端返回的文件名")
+    p.add_argument("--no-files", action="store_true", help="不下载附件内容（include_files=0），备份更小")
+    p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("restore", parents=[common], help="从 JSONL 备份导入一场纪要（默认导入为归档会话）")
+    p.add_argument("--file", required=True, help="JSONL 会话备份文件")
+    p.add_argument("--activate", action="store_true", help="把导入的纪要设为进行中（若已有 active，需同时 --archive-current，否则返回 decision_required）")
+    p.add_argument("--archive-current", action="store_true", help="与 --activate 同用：归档当前进行中纪要并激活导入的纪要（必须经用户明确同意）")
+    p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser("events", parents=[common], help="查看最近的 SSE 事件（追赶/调试用）")
+    p.add_argument("--session-id", default=None, help="只查看该纪要的事件")
+    p.add_argument("--after-id", type=int, default=None, help="只返回 id 大于该值的事件")
+    p.add_argument("--limit", type=int, default=None, help="最多返回条数（1–500）")
+    p.set_defaults(func=cmd_events)
+
+    p = sub.add_parser("checkpoint", parents=[common], help="生成/确保某场纪要的 checkpoint（续会要点）")
+    p.add_argument("--session-id", required=True, help="纪要 ID")
+    p.add_argument("--force", action="store_true", help="强制重新生成 checkpoint")
+    p.set_defaults(func=cmd_checkpoint)
     listen_state = argparse.ArgumentParser(add_help=False)
     listen_state.add_argument("--state-file", default=None, help="监听状态文件路径（默认 ~/.dsh/whimnote-minutes/listening-<DSH_SESSION_ID>.json；也可用 WHIMNOTE_LISTEN_STATE）")
 
@@ -1931,6 +3171,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--title", default=None, help="新建时的标题；缺省时若有首条文字则自动推导，否则先记为未命名并稍后自动命名")
     p.add_argument("--context", default=None, help="新建时的背景/主题")
     p.add_argument("--archive-current", action="store_true", help="新建前归档当前进行中的纪要（必须经用户明确同意）")
+    p.add_argument("--continue-from", default=None, help="新建监听时继承指定纪要的 checkpoint 要点（不能与 --session-id 同用；已有 active 仍需 --archive-current）")
     p.add_argument("--text", default=None, help="首条记录文字（若用户的第一句话同时包含内容）")
     p.add_argument("--text-file", default=None, help="从文件读取首条记录文字（- 表示 stdin）")
     p.add_argument("--attach", action="append", default=[], help="首条记录附带的图片/文件路径，可重复")

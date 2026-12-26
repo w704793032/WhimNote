@@ -170,6 +170,47 @@ def _migrate_auto_summary_intervals(conn: sqlite3.Connection) -> None:
         logger.info("已将 %s 场纪要的自动总结间隔收敛到新档位", changed)
 
 
+def _add_missing_columns(conn: sqlite3.Connection, table: str, additions: dict[str, str]) -> None:
+    """幂等补列：旧库升级时通过 ALTER TABLE 增加新字段，不重建已有表。
+
+    表尚不存在（全新库）时直接跳过，由紧随其后的 schema.sql 创建带新列的完整表；
+    这样迁移可以先于 schema.sql 执行，避免旧库索引引用尚未补齐的新列。
+    """
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()
+    if exists is None:
+        return
+    columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    added: list[str] = []
+    for name, ddl in additions.items():
+        if name not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+            added.append(name)
+    if added:
+        logger.info("为 %s 增加字段：%s", table, ", ".join(added))
+
+
+def _migrate_v05(conn: sqlite3.Connection) -> None:
+    """v0.5：URL 剪藏来源、总结锚点/元信息、续接会话、LLM 调用错误分类与提示词版本。"""
+    _add_missing_columns(conn, "capture_session", {
+        "continued_from": "TEXT NOT NULL DEFAULT ''",
+    })
+    _add_missing_columns(conn, "message", {
+        "source_url": "TEXT NOT NULL DEFAULT ''",
+        "source_title": "TEXT NOT NULL DEFAULT ''",
+    })
+    _add_missing_columns(conn, "summary_artifact", {
+        "anchors_json": "TEXT NOT NULL DEFAULT '[]'",
+        "meta_json": "TEXT NOT NULL DEFAULT '{}'",
+    })
+    _add_missing_columns(conn, "llm_call", {
+        "error_type": "TEXT",
+        "prompt_version": "TEXT",
+        "attempts": "INTEGER",
+    })
+
+
 def init_db() -> None:
     settings = get_settings()
     settings.ensure_dirs()
@@ -178,6 +219,9 @@ def init_db() -> None:
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
+        # 先给旧库补齐 v0.5 新增列（表不存在时是 no-op），再执行 schema；
+        # 否则 schema 里的 ix_session_continued_from 会在旧库上因缺列而启动失败。
+        _migrate_v05(conn)
         conn.executescript(schema)
         _migrate_capture_session(conn)
         _migrate_context_column(conn)

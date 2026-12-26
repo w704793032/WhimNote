@@ -4,13 +4,21 @@ import type {
   AiDocumentMeta,
   AppConfig,
   ChatMessage,
+  CreateSessionPayload,
   DocumentPreview,
+  EventStreamState,
   LlmSettings,
+  MessageLabel,
   MinutesResponse,
   NotifyFn,
+  ServerEvent,
   Session,
+  SummaryJob,
+  SummaryProgressInfo,
+  SummaryRetryInfo,
 } from './types';
 import { formatDateTime, sessionStatusMeta } from './lib/format';
+import { normalizeLabels } from './lib/labels';
 import { normalizeMessageList, sameMessageList, sortMessages, withMessage } from './lib/messages';
 import { TopBar } from './components/TopBar';
 import { Timeline } from './components/Timeline';
@@ -30,6 +38,22 @@ interface WorkspaceProps {
 
 const MIN_SUMMARY_RECORDS = 3;
 
+function asNumber(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function normalizeSummaryJob(raw: SummaryJob | null | undefined): SummaryJob | null {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    id: typeof raw.id === 'string' ? raw.id : '',
+    status: typeof raw.status === 'string' ? raw.status : '',
+    attempts: asNumber(raw.attempts),
+    max_attempts: asNumber(raw.max_attempts),
+    scheduled_at: typeof raw.scheduled_at === 'number' ? raw.scheduled_at : null,
+    last_error: typeof raw.last_error === 'string' ? raw.last_error : null,
+  };
+}
+
 function normalizeMinutes(response: MinutesResponse | null | undefined): MinutesResponse {
   const versions = response && Array.isArray(response.versions) ? response.versions : [];
   return {
@@ -39,6 +63,7 @@ function normalizeMinutes(response: MinutesResponse | null | undefined): Minutes
       typeof response?.auto_summary_seconds === 'number' ? response.auto_summary_seconds : 0,
     summarizing: Boolean(response?.summarizing),
     summary_job_status: response?.summary_job_status ?? null,
+    summary_job: normalizeSummaryJob(response?.summary_job),
     minutes: response?.minutes ?? null,
     artifact: response?.artifact ?? null,
     versions,
@@ -58,7 +83,10 @@ function sameMinutesData(a: MinutesResponse | null, b: MinutesResponse): boolean
     (a.artifact?.id ?? null) === (b.artifact?.id ?? null) &&
     (a.artifact?.version ?? null) === (b.artifact?.version ?? null) &&
     (a.artifact?.status ?? null) === (b.artifact?.status ?? null) &&
-    (a.artifact?.covered_to_seq ?? null) === (b.artifact?.covered_to_seq ?? null)
+    (a.artifact?.covered_to_seq ?? null) === (b.artifact?.covered_to_seq ?? null) &&
+    (a.artifact?.covered_from_seq ?? null) === (b.artifact?.covered_from_seq ?? null) &&
+    (a.artifact?.parent_id ?? null) === (b.artifact?.parent_id ?? null) &&
+    JSON.stringify(a.summary_job ?? null) === JSON.stringify(b.summary_job ?? null)
   );
 }
 
@@ -108,10 +136,13 @@ function buildBannerMeta(session: Session): string {
 interface NewSessionModalProps {
   title: string;
   context: string;
+  continueFrom: string;
+  inheritOptions: Session[];
   archivingTitle: string | null;
   creating: boolean;
   onTitleChange: (value: string) => void;
   onContextChange: (value: string) => void;
+  onContinueFromChange: (value: string) => void;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -119,10 +150,13 @@ interface NewSessionModalProps {
 function NewSessionModal({
   title,
   context,
+  continueFrom,
+  inheritOptions,
   archivingTitle,
   creating,
   onTitleChange,
   onContextChange,
+  onContinueFromChange,
   onCancel,
   onConfirm,
 }: NewSessionModalProps) {
@@ -185,6 +219,30 @@ function NewSessionModal({
           onChange={(event) => onTitleChange(event.target.value)}
         />
 
+        <label className="field-label field-label-spaced" htmlFor="session-continue-from">
+          继承上一场（可选）
+        </label>
+        <select
+          id="session-continue-from"
+          className="input select modal-select"
+          value={continueFrom}
+          disabled={creating}
+          onChange={(event) => onContinueFromChange(event.target.value)}
+        >
+          <option value="">不继承，全新开始</option>
+          {inheritOptions.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.title || '未命名纪要'} · {formatDateTime(item.created_at)}
+              {item.status === 'active' ? '（当前）' : ''}
+            </option>
+          ))}
+        </select>
+        <p className="modal-hint">
+          {inheritOptions.length > 0
+            ? '选择一份已有总结的纪要后，会把它的要点作为本场背景的一部分（与上方背景合并），不会复制旧记录；归档的旧纪要仍可用于继承。'
+            : '暂无可继承的纪要：至少生成过一次总结的会话才会出现在这里。'}
+        </p>
+
         <label className="field-label field-label-spaced" htmlFor="session-context">
           背景 / 主题（可选）
         </label>
@@ -231,10 +289,12 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
   const [minutesNonce, setMinutesNonce] = useState(0);
   const [preview, setPreview] = useState<DocumentPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewNonce, setPreviewNonce] = useState(0);
 
   const [startOpen, setStartOpen] = useState(false);
   const [startTitle, setStartTitle] = useState('');
   const [startContext, setStartContext] = useState('');
+  const [startContinueFrom, setStartContinueFrom] = useState('');
   const [creating, setCreating] = useState(false);
 
   const [refreshing, setRefreshing] = useState(false);
@@ -250,6 +310,19 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
   const aiRequestId = useRef(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // v0.5：SSE 连接状态、总结重试/进度、JSONL 备份与继承。
+  const [eventState, setEventState] = useState<EventStreamState>('connecting');
+  const [showSseHint, setShowSseHint] = useState(false);
+  const [summaryRetry, setSummaryRetry] = useState<SummaryRetryInfo | null>(null);
+  const [summaryProgress, setSummaryProgress] = useState<SummaryProgressInfo | null>(null);
+  const [backingUp, setBackingUp] = useState(false);
+
+  const sessionRef = useRef<Session | null>(null);
+  const eventHandlerRef = useRef<(event: ServerEvent) => void>(() => {});
+  const messageRefreshTimerRef = useRef<number | null>(null);
+  const sessionsRefreshTimerRef = useRef<number | null>(null);
+  const previewRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setAppConfig(config);
@@ -275,6 +348,253 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
       return changed ? nextList : previous;
     });
   };
+
+useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+
+  // 根据当前会话重新拉取消息；切换会话后送达的旧响应会被丢弃。
+  const reloadMessagesFor = async (targetSessionId: string | null) => {
+    try {
+      const response = await api.listMessages(targetSessionId ?? undefined);
+      if ((sessionRef.current?.id ?? null) !== targetSessionId) return;
+      const next = sortMessages(normalizeMessageList(response), targetSessionId !== null);
+      setMessages((previous) => (sameMessageList(previous, next) ? previous : next));
+    } catch {
+      // 刷新失败时保留上一版；兜底轮询 / 下一次事件会再试。
+    }
+  };
+
+  const syncSessionsFromServer = async (): Promise<Session[]> => {
+    const response = await api.listSessions();
+    const items = Array.isArray(response?.items) ? response.items : [];
+    setSessions(items);
+    setSession((previous) => {
+      if (!previous) return previous;
+      return items.find((item) => item.id === previous.id) ?? previous;
+    });
+    return items;
+  };
+
+  const scheduleMessageRefresh = () => {
+    if (messageRefreshTimerRef.current !== null) {
+      window.clearTimeout(messageRefreshTimerRef.current);
+    }
+    messageRefreshTimerRef.current = window.setTimeout(() => {
+      messageRefreshTimerRef.current = null;
+      void reloadMessagesFor(sessionRef.current?.id ?? null);
+    }, 120);
+  };
+
+  const schedulePreviewRefresh = () => {
+    if (previewRefreshTimerRef.current !== null) {
+      window.clearTimeout(previewRefreshTimerRef.current);
+    }
+    previewRefreshTimerRef.current = window.setTimeout(() => {
+      previewRefreshTimerRef.current = null;
+      setPreviewNonce((value) => value + 1);
+    }, 180);
+  };
+
+  const scheduleSessionsRefresh = () => {
+    if (sessionsRefreshTimerRef.current !== null) return;
+    sessionsRefreshTimerRef.current = window.setTimeout(() => {
+      sessionsRefreshTimerRef.current = null;
+      void (async () => {
+        try {
+          await syncSessionsFromServer();
+        } catch {
+          // 保留当前列表，下一次事件或手动刷新会再同步。
+        }
+      })();
+    }, 250);
+  };
+
+  // SSE 事件分发：按当前会话过滤消息类事件；会话类事件刷新列表。
+  const handleServerEvent = (event: ServerEvent) => {
+    const currentId = sessionRef.current?.id ?? null;
+    const data = event.data ?? {};
+    const eventSessionId =
+      event.session_id ?? (typeof data.session_id === 'string' ? data.session_id : null);
+    const matchesCurrentView = eventSessionId === currentId;
+    const matchesCurrentSession = currentId !== null && eventSessionId === currentId;
+    switch (event.type) {
+      case 'message_created': {
+        if (!matchesCurrentView) break;
+        scheduleMessageRefresh();
+        schedulePreviewRefresh();
+        break;
+      }
+      case 'labels_updated': {
+        if (!matchesCurrentView) break;
+        const rawMessage = data.message;
+        const messageRecord =
+          rawMessage && typeof rawMessage === 'object'
+            ? (rawMessage as Record<string, unknown>)
+            : null;
+        const messageId =
+          typeof data.message_id === 'string'
+            ? data.message_id
+            : messageRecord && typeof messageRecord.id === 'string'
+              ? messageRecord.id
+              : null;
+        const rawLabels = Array.isArray(data.labels)
+          ? data.labels
+          : messageRecord && Array.isArray(messageRecord.labels)
+            ? messageRecord.labels
+            : null;
+        if (messageId && rawLabels) {
+          const nextLabels = normalizeLabels(rawLabels);
+          setMessages((previous) =>
+            previous.some((item) => item.id === messageId)
+              ? previous.map((item) =>
+                  item.id === messageId ? { ...item, labels: nextLabels } : item,
+                )
+              : previous,
+          );
+        }
+        scheduleMessageRefresh();
+        schedulePreviewRefresh();
+        break;
+      }
+      case 'summary_started': {
+        if (!matchesCurrentSession) break;
+        setSummaryRetry(null);
+        setSummaryProgress(null);
+        setMinutesData((previous) =>
+          previous ? { ...previous, summarizing: true, summary_job_status: 'running' } : previous,
+        );
+        setMinutesNonce((value) => value + 1);
+        break;
+      }
+      case 'summary_progress': {
+        if (!matchesCurrentSession) break;
+        const total = asNumber(data.total);
+        const done = asNumber(data.done);
+        if (total > 0) {
+          setSummaryProgress({
+            stage: typeof data.stage === 'string' ? data.stage : 'segment',
+            done: Math.max(0, Math.min(done, total)),
+            total,
+            level: typeof data.level === 'number' ? data.level : undefined,
+          });
+        }
+        break;
+      }
+      case 'summary_ready': {
+        if (!matchesCurrentSession) break;
+        setSummaryRetry(null);
+        setSummaryProgress(null);
+        setMinutesData((previous) =>
+          previous ? { ...previous, summarizing: false, summary_job_status: null } : previous,
+        );
+        setMinutesNonce((value) => value + 1);
+        schedulePreviewRefresh();
+        break;
+      }
+      case 'summary_failed': {
+        if (!matchesCurrentSession) break;
+        setSummaryRetry(null);
+        setSummaryProgress(null);
+        setMinutesData((previous) =>
+          previous ? { ...previous, summarizing: false, summary_job_status: 'dead' } : previous,
+        );
+        setMinutesNonce((value) => value + 1);
+        const attempts = asNumber(data.attempts);
+        const maxAttempts = asNumber(data.max_attempts);
+        const rawDetail = typeof data.message === 'string' ? data.message.trim() : '';
+        const detail = rawDetail || '模型调用失败，请稍后重试';
+        const attemptNote =
+          attempts > 0 ? `（已尝试 ${attempts}${maxAttempts > 0 ? `/${maxAttempts}` : ''} 次）` : '';
+        notify(`总结失败：${detail}${attemptNote}`, 'error');
+        break;
+      }
+      case 'job_retry': {
+        const jobType = typeof data.job_type === 'string' ? data.job_type : '';
+        if (jobType && jobType !== 'rolling_summary') break;
+        if (!matchesCurrentSession) break;
+        setSummaryRetry({
+          attempt: asNumber(data.attempt),
+          maxAttempts: asNumber(data.max_attempts),
+          delaySeconds: asNumber(data.delay_seconds),
+          scheduledAt: typeof data.scheduled_at === 'number' ? data.scheduled_at : null,
+          errorType: typeof data.error_type === 'string' ? data.error_type : '',
+          message: typeof data.message === 'string' ? data.message : '',
+        });
+        break;
+      }
+      case 'image_ready':
+      case 'image_failed': {
+        if (!matchesCurrentView) break;
+        scheduleMessageRefresh();
+        schedulePreviewRefresh();
+        break;
+      }
+      case 'session_created':
+      case 'session_updated':
+      case 'session_archived':
+      case 'session_imported': {
+        scheduleSessionsRefresh();
+        break;
+      }
+      default:
+        break;
+    }
+  };
+  eventHandlerRef.current = handleServerEvent;
+
+  // 应用级 SSE 订阅：Workspace 生命周期内只建立一条连接；切换会话不重连，事件在分发时按当前会话过滤。
+  const sseEnabled = appConfig.capabilities?.sse !== false;
+  useEffect(() => {
+    if (!sseEnabled) {
+      setEventState('closed');
+      return;
+    }
+    const handle = api.subscribeEvents({
+      onEvent: (event) => eventHandlerRef.current(event),
+      onStateChange: (state) => setEventState(state),
+    });
+    return () => {
+      handle.close();
+      if (messageRefreshTimerRef.current !== null) {
+        window.clearTimeout(messageRefreshTimerRef.current);
+        messageRefreshTimerRef.current = null;
+      }
+      if (sessionsRefreshTimerRef.current !== null) {
+        window.clearTimeout(sessionsRefreshTimerRef.current);
+        sessionsRefreshTimerRef.current = null;
+      }
+      if (previewRefreshTimerRef.current !== null) {
+        window.clearTimeout(previewRefreshTimerRef.current);
+        previewRefreshTimerRef.current = null;
+      }
+    };
+  }, [sseEnabled]);
+
+  // 断线/重连状态轻提示：连接中 3 秒仍未成功或已断开时才显示，避免首屏闪烁。
+  useEffect(() => {
+    if (eventState === 'connected' || eventState === 'closed' || eventState === 'unauthorized') {
+      setShowSseHint(false);
+      return;
+    }
+    const delay = eventState === 'connecting' ? 3000 : 200;
+    const timer = window.setTimeout(() => setShowSseHint(true), delay);
+    return () => window.clearTimeout(timer);
+  }, [eventState]);
+
+  // 连接/重连成功后做一次温和补同步，弥补断线期间可能遗漏的事件。
+  useEffect(() => {
+    if (eventState !== 'connected') return;
+    setMinutesNonce((value) => value + 1);
+    scheduleSessionsRefresh();
+    scheduleMessageRefresh();
+  }, [eventState]);
+
+  // 切换会话时清理仅在当前会话有意义的运行状态。
+  useEffect(() => {
+    setSummaryRetry(null);
+    setSummaryProgress(null);
+  }, [session?.id]);
 
   // 初始加载：拉取全部会话，并默认定位进行中的会话。
   useEffect(() => {
@@ -352,7 +672,7 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
     };
   }, [session?.id, minutesNonce]);
 
-  // 进行中每 2 秒刷新一次 /minutes；版本没变化时不更新 state。
+  // SSE 已连接时只做 20 秒慢同步；未连接/重连期间回退 2 秒轮询，保证断线可用。
   useEffect(() => {
     if (!session || session.status !== 'active') return;
     const sessionId = session.id;
@@ -368,12 +688,12 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
     };
     const timer = window.setInterval(() => {
       void tick();
-    }, 2000);
+    }, eventState === 'connected' ? 20000 : 2000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [session?.id, session?.status]);
+  }, [session?.id, session?.status, eventState]);
 
   // 切换会话时关闭 AI 排版弹窗，并让进行中的请求失效。
   useEffect(() => {
@@ -410,9 +730,9 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
     return () => {
       cancelled = true;
     };
-  }, [session?.id, session?.status, minutesData?.artifact?.id, minutesData?.head_seq]);
+  }, [session?.id, session?.status, minutesData?.artifact?.id, minutesData?.head_seq, previewNonce]);
 
-  // 进行中同步时间线（其它客户端或后端自动归属的消息）。
+  // 进行中同步时间线（其它客户端或后端自动归属的消息）：SSE 连接后降为 20 秒慢同步，断开时回退 3 秒。
   useEffect(() => {
     if (!session || session.status !== 'active') return;
     const sessionId = session.id;
@@ -426,14 +746,14 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
       } catch {
         // ignore
       }
-    }, 3000);
+    }, eventState === 'connected' ? 20000 : 3000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [session?.id, session?.status]);
+  }, [session?.id, session?.status, eventState]);
 
-  // 无会话时轮询最近的随手记录。
+  // 无会话时轮询最近的随手记录：SSE 连接后降为 20 秒慢同步，断开时回退 5 秒。
   useEffect(() => {
     if (session) return;
     let cancelled = false;
@@ -446,12 +766,12 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
       } catch {
         // ignore
       }
-    }, 5000);
+    }, eventState === 'connected' ? 20000 : 5000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [session]);
+  }, [session, eventState]);
 
   const activeSession = sessions.find((item) => item.status === 'active') ?? null;
 
@@ -459,14 +779,7 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
     setSessionsLoading(true);
     setSessionsError(null);
     try {
-      const response = await api.listSessions();
-      const items = Array.isArray(response?.items) ? response.items : [];
-      setSessions(items);
-      setSession((previous) => {
-        if (!previous) return previous;
-        const fresh = items.find((item) => item.id === previous.id);
-        return fresh ?? previous;
-      });
+      await syncSessionsFromServer();
     } catch (sessionFailure) {
       setSessionsError(errorMessage(sessionFailure));
     } finally {
@@ -477,7 +790,9 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
   const openCreateModal = () => {
     setStartTitle('');
     setStartContext('');
+    setStartContinueFrom('');
     setStartOpen(true);
+    void refreshSessions();
   };
 
   const handleCreateSession = async () => {
@@ -487,24 +802,34 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
     try {
       const title = startTitle.trim() || undefined;
       const context = startContext.trim() || undefined;
-      const response = archiving
-        ? await api.createSession({ title, context, archive_current: true })
-        : await api.createSession({ title, context });
+      const payload: CreateSessionPayload = { title, context };
+      if (archiving) payload.archive_current = true;
+      if (startContinueFrom) payload.continue_from = startContinueFrom;
+      const response = await api.createSession(payload);
       if (!response?.session) throw new Error('后端未返回会话信息，请稍后重试');
       setSession(response.session);
       setSessions((previous) => upsertSession(previous, response.session));
       setStartOpen(false);
-      notify(
-        archiving
-          ? `已新建纪要「${response.session.title || '未命名纪要'}」，原纪要已归档，可随时在历史会话中查看和导出。`
-          : '已开始记录，可以持续输入内容。',
-        'success',
-      );
+      let successText = archiving
+        ? `已新建纪要「${response.session.title || '未命名纪要'}」，原纪要已归档，可随时在历史会话中查看和导出。`
+        : '已开始记录，可以持续输入内容。';
+      if (response.session.continued_from || response.session.continued_from_title) {
+        const inheritedTitle = response.session.continued_from_title || '上一场';
+        successText =
+          '已新建纪要「' +
+          (response.session.title || '未命名纪要') +
+          '」，并继承《' +
+          inheritedTitle +
+          '》的要点。';
+      }
+      notify(successText, 'success');
+      const warnings = Array.isArray(response.warnings)
+        ? response.warnings.filter((item) => typeof item === 'string' && item.trim().length > 0)
+        : [];
+      if (warnings.length > 0) notify(warnings.slice(0, 2).join('；'), 'info');
       void (async () => {
         try {
-          const listResponse = await api.listSessions();
-          const items = Array.isArray(listResponse?.items) ? listResponse.items : [];
-          setSessions(items);
+          await syncSessionsFromServer();
         } catch {
           // 列表同步失败不影响新建结果。
         }
@@ -667,6 +992,69 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
     setMessages((previous) => withMessage(previous, message, Boolean(returnedSession ?? session)));
   };
 
+  // 标签保存：统一调 API，成功后用返回的消息更新列表（失败由 Timeline 保持菜单打开，可重试）。
+  const handleSaveMessageLabels = async (
+    message: ChatMessage,
+    labels: MessageLabel[],
+  ): Promise<boolean> => {
+    try {
+      const response = await api.setMessageLabels(message.id, labels);
+      const saved = response?.message;
+      const nextMessage: ChatMessage =
+        saved && typeof saved === 'object'
+          ? {
+              ...message,
+              ...saved,
+              labels: normalizeLabels(saved.labels ?? labels),
+              attachments: Array.isArray(saved.attachments) ? saved.attachments : message.attachments,
+            }
+          : { ...message, labels };
+      setMessages((previous) =>
+        previous.some((item) => item.id === message.id)
+          ? withMessage(previous, nextMessage, Boolean(sessionRef.current))
+          : previous,
+      );
+      setPreviewNonce((value) => value + 1);
+      return true;
+    } catch (labelFailure) {
+      notify(errorMessage(labelFailure), 'error');
+      return false;
+    }
+  };
+
+  // 备份当前会话 JSONL（含附件）。
+  const handleBackupJsonl = async () => {
+    if (!session || backingUp) return;
+    setBackingUp(true);
+    try {
+      const filename = await api.downloadSessionJsonl(session.id, true);
+      notify(`已开始下载 ${filename}`, 'success');
+    } catch (backupFailure) {
+      notify(errorMessage(backupFailure), 'error');
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  // 历史项的小备份按钮：错误在 Workspace toast，抽屉只负责忙态。
+  const handleBackupSession = async (target: Session) => {
+    try {
+      const filename = await api.downloadSessionJsonl(target.id, true);
+      notify(`已开始下载 ${filename}`, 'success');
+    } catch (backupFailure) {
+      notify(errorMessage(backupFailure), 'error');
+    }
+  };
+
+  // JSONL 导入成功后刷新会话列表（导入本身与 toast 在 HistoryDrawer 内完成）。
+  const handleJsonlImported = async () => {
+    try {
+      await syncSessionsFromServer();
+    } catch {
+      // 列表同步失败不影响已完成的导入；后续 SSE/手动刷新会再同步。
+    }
+  };
+
   const handleOpenHistory = () => {
     setHistoryOpen(true);
     void refreshSessions();
@@ -738,6 +1126,7 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
   const captureSessionId = session?.status === 'active' ? session.id : undefined;
   const bannerStatus = sessionStatusMeta(session?.status);
   const bannerMeta = session ? buildBannerMeta(session) : '';
+  const inheritOptions = sessions.filter((item) => item.draft_version > 0);
 
   if (booting) {
     return (
@@ -800,6 +1189,15 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
               <div className="session-banner-main">
                 <span className="session-banner-title">{session.title || '未命名纪要'}</span>
                 <StatusBadge label={bannerStatus.label} tone={bannerStatus.tone} />
+                {session.continued_from_title && (
+                  <span
+                    className="session-inherit-chip"
+                    title={session.continued_from ? `继承自会话 ${session.continued_from}` : '继承自上一场纪要'}
+                  >
+                    <Icon name="history" size={11} />
+                    继承自《{session.continued_from_title}》
+                  </span>
+                )}
                 <span className="session-banner-meta">{bannerMeta}</span>
               </div>
               {session.status !== 'active' && (
@@ -810,12 +1208,21 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
               )}
             </div>
           )}
+          {showSseHint && (
+            <div className="sse-hint" role="status" aria-live="polite">
+              <span className="sse-hint-dot" aria-hidden="true" />
+              {eventState === 'reconnecting'
+                ? '实时连接中断，正在自动重连… 已启用低频兜底同步'
+                : '正在连接实时更新… 当前使用低频兜底同步'}
+            </div>
+          )}
           <Timeline
             session={session}
             messages={messages}
             loading={timelineLoading}
             error={timelineError}
             onRetry={handleRetryTimeline}
+            onSaveLabels={handleSaveMessageLabels}
           />
           <Composer
             session={session}
@@ -823,6 +1230,7 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
             disabledReason={composerDisabledReason}
             maxUploadMb={maxUploadMb}
             supportsImages={supportsImages}
+            urlImportEnabled={appConfig.capabilities?.url_import !== false}
             notify={notify}
             onSent={handleMessageSent}
           />
@@ -840,9 +1248,13 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
           exporting={exporting}
           aiComposing={aiLoading}
           savingConfig={savingConfig}
+          backingUp={backingUp}
+          summaryRetry={summaryRetry}
+          summaryProgress={summaryProgress}
           onRefresh={() => void handleRefreshSummary()}
           onRetry={handleReloadMinutes}
           onExport={() => void handleExport()}
+          onBackupJsonl={() => void handleBackupJsonl()}
           onAiCompose={handleAiCompose}
           onSaveAutoSummary={(seconds) => void handleSaveAutoSummary(seconds)}
         />
@@ -868,10 +1280,13 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
         <NewSessionModal
           title={startTitle}
           context={startContext}
+          continueFrom={startContinueFrom}
+          inheritOptions={inheritOptions}
           archivingTitle={activeSession ? activeSession.title || '未命名纪要' : null}
           creating={creating}
           onTitleChange={setStartTitle}
           onContextChange={setStartContext}
+          onContinueFromChange={setStartContinueFrom}
           onCancel={() => {
             if (!creating) setStartOpen(false);
           }}
@@ -885,10 +1300,13 @@ export function Workspace({ config, notify, onLogout }: WorkspaceProps) {
         loading={sessionsLoading}
         error={sessionsError}
         currentSessionId={session?.id ?? null}
+        notify={notify}
         onClose={() => setHistoryOpen(false)}
         onRefresh={() => void refreshSessions()}
         onSelect={(target) => void handleSelectSession(target)}
         onHome={handleGoHome}
+        onImported={handleJsonlImported}
+        onBackup={handleBackupSession}
       />
 
       <LlmSettingsModal

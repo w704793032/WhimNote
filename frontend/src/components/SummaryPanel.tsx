@@ -8,14 +8,28 @@ import type {
   PreviewFigure,
   RawMessage,
   Session,
+  SourceRef,
+  SummaryAnchor,
   SummaryContent,
+  SummaryProgressInfo,
+  SummaryRetryInfo,
   Topic,
 } from '../types';
-import { formatClock, formatDateTime, formatRelative, formatSize, sessionStatusMeta } from '../lib/format';
+import {
+  errorTypeLabel,
+  formatClock,
+  formatDateTime,
+  formatRelative,
+  formatSize,
+  sessionStatusMeta,
+} from '../lib/format';
+import { labelMeta } from '../lib/labels';
 import { asActionItems, asStringArray, asTopics } from '../lib/markdown';
 import { EmptyState, ErrorState, Spinner, StatusBadge, SummarySkeleton } from './common';
 import { Icon } from './Icon';
 import { ImagePreview } from './ImagePreview';
+import { LabelChips } from './LabelChips';
+import { SourceLinkCard, safeHttpUrl } from './SourceLinkCard';
 
 type AutoMode = '0' | '30' | '60' | '120' | '600';
 type PreviewTab = 'minutes' | 'gallery' | 'raw';
@@ -51,9 +65,15 @@ interface SummaryPanelProps {
   exporting: boolean;
   aiComposing: boolean;
   savingConfig: boolean;
+  backingUp: boolean;
+  /** SSE job_retry 记录（仅当前会话，重试等待期间显示）。 */
+  summaryRetry: SummaryRetryInfo | null;
+  /** SSE summary_progress 记录（分段/归并进度）。 */
+  summaryProgress: SummaryProgressInfo | null;
   onRefresh: () => void;
   onRetry: () => void;
   onExport: () => void;
+  onBackupJsonl: () => void;
   onAiCompose: () => void;
   onSaveAutoSummary: (seconds: number) => void;
 }
@@ -81,6 +101,127 @@ function IdleView() {
         </li>
       </ul>
     </>
+  );
+}
+
+const ANCHOR_GROUPS: { kinds: string[]; label: string }[] = [
+  { kinds: ['message'], label: '消息' },
+  { kinds: ['file'], label: '文件' },
+  { kinds: ['url'], label: '链接' },
+  { kinds: ['source'], label: '来源' },
+  { kinds: ['label'], label: '标签' },
+];
+const MAX_ANCHORS_PER_GROUP = 8;
+
+function ArtifactAnchors({ anchors }: { anchors: SummaryAnchor[] }) {
+  const valid = anchors.filter(
+    (item): item is SummaryAnchor => Boolean(item) && typeof item === 'object',
+  );
+  if (valid.length === 0) return null;
+
+  const known = new Set(ANCHOR_GROUPS.flatMap((group) => group.kinds));
+  const groups: { key: string; label: string; items: SummaryAnchor[] }[] = [];
+  for (const group of ANCHOR_GROUPS) {
+    const items = valid.filter((anchor) => group.kinds.includes(anchor.kind));
+    if (items.length > 0) groups.push({ key: group.kinds[0] ?? group.label, label: group.label, items });
+  }
+  const others = valid.filter((anchor) => !known.has(anchor.kind));
+  if (others.length > 0) groups.push({ key: 'other', label: '其他', items: others });
+
+  return (
+    <details className="anchor-panel">
+      <summary className="anchor-summary">
+        <span className="anchor-summary-label">
+          <Icon name="link" size={13} />
+          来源锚点
+        </span>
+        <span className="anchor-count">{valid.length}</span>
+        <span className="anchor-summary-hint">文件 / 链接 / 标签等可回溯线索</span>
+      </summary>
+      <div className="anchor-body">
+        {groups.map((group) => (
+          <div className="anchor-group" key={group.key}>
+            <span className="anchor-kind">{group.label}</span>
+            <div className="anchor-items">
+              {group.items.slice(0, MAX_ANCHORS_PER_GROUP).map((anchor, index) => {
+                const rawText = String(anchor.value ?? anchor.label ?? '');
+                const text = anchor.kind === 'label' ? anchor.label || labelMeta(rawText).label : rawText;
+                const seq =
+                  typeof anchor.seq === 'number' && anchor.seq > 0 && anchor.kind !== 'message'
+                    ? `#${anchor.seq}`
+                    : '';
+                const key = `${anchor.kind}-${rawText}-${seq}-${index}`;
+                if (anchor.kind === 'url') {
+                  const href = safeHttpUrl(rawText);
+                  if (href) {
+                    return (
+                      <a
+                        className="anchor-item is-link"
+                        key={key}
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={href}
+                      >
+                        <Icon name="link" size={11} />
+                        <span>{text}</span>
+                      </a>
+                    );
+                  }
+                }
+                return (
+                  <span className={`anchor-item${anchor.kind === 'label' ? ' is-label' : ''}`} key={key} title={text}>
+                    {anchor.kind === 'label' ? (
+                      <span className={`label-chip label-chip-${labelMeta(rawText).tone}`}>{text}</span>
+                    ) : (
+                      <span>{text}</span>
+                    )}
+                    {seq && <span className="anchor-seq">{seq}</span>}
+                  </span>
+                );
+              })}
+              {group.items.length > MAX_ANCHORS_PER_GROUP && (
+                <span className="anchor-more">另有 {group.items.length - MAX_ANCHORS_PER_GROUP} 个</span>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function RunningHints({
+  retry,
+  progress,
+}: {
+  retry: SummaryRetryInfo | null;
+  progress: SummaryProgressInfo | null;
+}) {
+  const hasProgress = Boolean(progress && progress.total > 0);
+  if (!retry && !hasProgress) return null;
+  return (
+    <span className="summary-run-notes">
+      {retry && (
+        <span className="summary-run-note is-retry">
+          <Icon name="clock" size={11} />
+          第 {Math.max(1, retry.attempt)}/{retry.maxAttempts > 0 ? retry.maxAttempts : '?'} 次尝试未成功
+          {retry.errorType ? `（${errorTypeLabel(retry.errorType)}）` : ''}
+          {retry.delaySeconds > 0
+            ? `，约 ${Math.round(retry.delaySeconds)} 秒后自动重试`
+            : '，稍后自动重试'}
+        </span>
+      )}
+      {hasProgress && progress && (
+        <span className="summary-run-note">
+          <Icon name="sparkle" size={11} />
+          {progress.stage === 'reduce'
+            ? `归并第 ${typeof progress.level === 'number' ? progress.level : 2} 层摘要`
+            : '分段摘要'}
+          ：{progress.done}/{progress.total}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -341,6 +482,10 @@ function RawRecords({
               <time>{formatDateTime(message.created_at)}</time>
               <span className="raw-record-kind">{kindLabel}</span>
             </header>
+            <LabelChips labels={message.labels} className="raw-record-labels" />
+            {message.source_url && (
+              <SourceLinkCard url={message.source_url} title={message.source_title} compact />
+            )}
             {message.text && <p className="raw-record-text">{message.text}</p>}
             {message.attachments.length > 0 && (
               <div className="raw-record-attachments">
@@ -387,6 +532,15 @@ function RawRecords({
                           {attachment.filename}
                         </span>
                         <span className="raw-record-size">{formatSize(attachment.size)}</span>
+                        {attachment.parse_status === 'failed' && (
+                          <span
+                            className="raw-record-parse-hint"
+                            title={attachment.parse_error || '文本解析失败，仅保留原件'}
+                          >
+                            <Icon name="alert" size={11} />
+                            未解析
+                          </span>
+                        )}
                       </div>
                       {attachment.text && (
                         <details className="raw-record-file-text">
@@ -431,15 +585,54 @@ function ArtifactBody({
   previewLoading: boolean;
 }) {
   const figures = preview?.figures ?? [];
+  const anchors = Array.isArray(artifact.anchors) ? artifact.anchors : [];
+  const sourceRefs = Array.isArray(artifact.source_refs)
+    ? artifact.source_refs.filter((item): item is SourceRef => Boolean(item) && typeof item === 'object')
+    : [];
+  const meta = artifact.meta && typeof artifact.meta === 'object' ? artifact.meta : null;
+  const hierarchical = meta?.mode === 'hierarchical';
+  const segmentCount =
+    typeof meta?.segments === 'number'
+      ? meta.segments
+      : typeof meta?.leaf_segments === 'number'
+        ? meta.leaf_segments
+        : 0;
+  const hierarchyTitle = [
+    typeof meta?.map_calls === 'number' ? `分段摘要 ${meta.map_calls} 次` : '',
+    typeof meta?.reduce_calls === 'number' ? `归并 ${meta.reduce_calls} 次` : '',
+    typeof meta?.levels === 'number' ? `${meta.levels} 层` : '',
+    typeof meta?.estimated_tokens === 'number' ? `约 ${meta.estimated_tokens} tokens` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const refsTitle = sourceRefs
+    .slice(0, 6)
+    .map((ref) => `#${typeof ref.seq === 'number' ? ref.seq : '?'} ${String(ref.quote ?? '').slice(0, 60)}`)
+    .join('\n');
   return (
     <>
       <div className="summary-meta-line">
+        {hierarchical && (
+          <span
+            className="summary-meta-chip is-hierarchy"
+            title={hierarchyTitle || '分层总结（分段 map / 归并 reduce）'}
+          >
+            <Icon name="sparkle" size={11} />
+            分层总结 · {segmentCount} 段
+          </span>
+        )}
         {typeof artifact.covered_to_seq === 'number' && (
           <span>已覆盖至第 {artifact.covered_to_seq} 条</span>
         )}
         <span>共 {headSeq} 条记录</span>
         {figures.length > 0 && <span>{figures.length} 张配图</span>}
         {artifact.kind === 'manual_edit' && <span>手动总结版本</span>}
+        {sourceRefs.length > 0 && (
+          <span className="summary-meta-chip" title={refsTitle || undefined}>
+            <Icon name="note" size={11} />
+            {sourceRefs.length} 条引文
+          </span>
+        )}
       </div>
       {hasStructuredContent(artifact.content_json) ? (
         <PreviewSections
@@ -452,6 +645,7 @@ function ArtifactBody({
       ) : (
         <p className="summary-empty">暂无内容，继续记录后会自动更新。</p>
       )}
+      <ArtifactAnchors anchors={anchors} />
       <p className="panel-tip">
         {session.status === 'active'
           ? '右侧预览与标准导出使用同一套图文排布；点「AI 排版」可让大模型按内容类型重新编排并先预览；原始记录始终附在最后。'
@@ -473,9 +667,13 @@ export function SummaryPanel({
   exporting,
   aiComposing,
   savingConfig,
+  backingUp,
+  summaryRetry,
+  summaryProgress,
   onRefresh,
   onRetry,
   onExport,
+  onBackupJsonl,
   onAiCompose,
   onSaveAutoSummary,
 }: SummaryPanelProps) {
@@ -502,7 +700,7 @@ export function SummaryPanel({
   const isActive = session?.status === 'active';
   const statusMeta = sessionStatusMeta(session?.status);
   const summarizing = Boolean(minutesData?.summarizing);
-  const running = summarizing || refreshing;
+  const running = summarizing || refreshing || Boolean(summaryRetry) || Boolean(summaryProgress);
   const figures = preview?.figures ?? [];
   const rawMessages = preview?.raw_messages ?? [];
 
@@ -536,7 +734,10 @@ export function SummaryPanel({
             {running && (
               <span className="summary-running-chip" role="status" aria-live="polite">
                 <Spinner size={11} />
-                正在总结…
+                {summaryRetry ? '等待重试…' : '正在总结…'}
+                {summaryProgress && summaryProgress.total > 0
+                  ? ` ${summaryProgress.done}/${summaryProgress.total}`
+                  : ''}
               </span>
             )}
           </div>
@@ -671,6 +872,25 @@ export function SummaryPanel({
                     </>
                   )}
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm summary-backup-btn"
+                  onClick={onBackupJsonl}
+                  disabled={backingUp}
+                  title="备份 JSONL（含附件），用于迁移或恢复会话"
+                >
+                  {backingUp ? (
+                    <>
+                      <Spinner size={12} />
+                      备份中…
+                    </>
+                  ) : (
+                    <>
+                      <Icon name="download" size={13} />
+                      备份 JSONL
+                    </>
+                  )}
+                </button>
               </div>
             </>
           ) : (
@@ -722,6 +942,25 @@ export function SummaryPanel({
                     </>
                   )}
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm summary-backup-btn"
+                  onClick={onBackupJsonl}
+                  disabled={backingUp}
+                  title="备份 JSONL（含附件），用于迁移或恢复会话"
+                >
+                  {backingUp ? (
+                    <>
+                      <Spinner size={12} />
+                      备份中…
+                    </>
+                  ) : (
+                    <>
+                      <Icon name="download" size={13} />
+                      备份 JSONL
+                    </>
+                  )}
+                </button>
               </div>
             </>
           )}
@@ -732,6 +971,16 @@ export function SummaryPanel({
         <div className="summary-context">
           <span className="summary-context-label">背景 / 主题</span>
           <p>{session.context}</p>
+        </div>
+      )}
+
+      {session?.continued_from_title && (
+        <div
+          className="summary-inherit"
+          title={session.continued_from ? `继承自会话 ${session.continued_from}` : '继承自上一场纪要'}
+        >
+          <Icon name="history" size={13} />
+          <span>继承自《{session.continued_from_title}》</span>
         </div>
       )}
 
@@ -747,7 +996,10 @@ export function SummaryPanel({
             {running && artifact && (
               <div className="summary-running-banner" role="status" aria-live="polite">
                 <Spinner size={12} />
-                <span>正在总结，完成后会自动更新为新版本…</span>
+                <div className="summary-running-banner-body">
+                  <span>正在总结，完成后会自动更新为新版本…</span>
+                  <RunningHints retry={summaryRetry} progress={summaryProgress} />
+                </div>
               </div>
             )}
             <div className="preview-tabs" role="tablist" aria-label="纪要预览视图">
@@ -792,6 +1044,7 @@ export function SummaryPanel({
                   <div>
                     <strong>正在总结…</strong>
                     <span>模型正在整理记录，完成后会自动显示在这里。</span>
+                    <RunningHints retry={summaryRetry} progress={summaryProgress} />
                   </div>
                 </div>
               ) : artifact ? (

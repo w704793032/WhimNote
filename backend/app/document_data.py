@@ -70,6 +70,16 @@ def raw_message_payloads(
         "SELECT * FROM message WHERE capture_session_id = ? ORDER BY seq ASC, rowid ASC",
         (session_id,),
     ).fetchall()
+    labels_by_message: dict[str, list[str]] = {}
+    message_ids = [message["id"] for message in messages]
+    if message_ids:
+        placeholders = ",".join("?" for _ in message_ids)
+        label_rows = conn.execute(
+            f"SELECT message_id, label FROM message_label WHERE message_id IN ({placeholders})",
+            tuple(message_ids),
+        ).fetchall()
+        for label_row in label_rows:
+            labels_by_message.setdefault(label_row["message_id"], []).append(label_row["label"])
     result: list[dict[str, Any]] = []
     for message in messages:
         rows = conn.execute(
@@ -90,6 +100,8 @@ def raw_message_payloads(
                 "usage_mode": row["ma_usage_mode"],
                 "role": row["ma_resolved_role"] if is_image else "attachment",
                 "caption": (row["caption"] or "").strip(),
+                "parse_status": row["parse_status"],
+                "parse_error": row["parse_error"] or "",
                 "figure_no": figure_no,
                 "text": "",
             }
@@ -110,6 +122,9 @@ def raw_message_payloads(
             "seq": message["seq"],
             "kind": message["kind"],
             "text": message["text"] or "",
+            "source_url": message["source_url"] if "source_url" in message.keys() else "",
+            "source_title": message["source_title"] if "source_title" in message.keys() else "",
+            "labels": labels_by_message.get(message["id"], []),
             "created_at": message["created_at"],
             "attachments": attachments,
         })

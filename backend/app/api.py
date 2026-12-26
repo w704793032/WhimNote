@@ -1,19 +1,28 @@
+import asyncio
 import json
 import mimetypes
 import re
 import time
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import ai_document, db, document_data, html_export, jobs, summarize
+from . import ai_document, db, diagnostics, document_data, events, html_export, jobs, summarize
 from .auth import require_token
-from .config import AUTO_SUMMARY_OPTIONS, get_settings
+from .config import AUTO_SUMMARY_OPTIONS, APP_VERSION, get_settings
 from .db import next_ulid, now, read_conn, write_tx
-from .llm import test_connection
+from .labels import LABEL_OPTIONS, is_valid_labels, normalize_labels
+from .llm import LLMError, test_connection
+from .prompts import (
+    CHECKPOINT_PROMPT_VERSION,
+    ROLLING_PROMPT_VERSION,
+    ROLLUP_PROMPT_VERSION,
+    SEGMENT_PROMPT_VERSION,
+)
 from .settings_service import get_llm_config, public_llm_config, update_llm_config
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
@@ -31,6 +40,7 @@ class SessionCreate(BaseModel):
     title: Optional[str] = None
     context: Optional[str] = Field(default=None, max_length=2000)
     archive_current: bool = False
+    continue_from: Optional[str] = None
 
 
 class SessionPatch(BaseModel):
@@ -69,6 +79,22 @@ class LLMSettingsUpdate(BaseModel):
     model_vision: Optional[str] = None
     mock: Optional[bool] = None
     supports_images: Optional[bool] = None
+    context_window: Optional[int] = Field(default=None, ge=1024, le=1_000_000)
+    summary_preference: Optional[str] = Field(default=None, max_length=2000)
+
+
+class LabelsUpdate(BaseModel):
+    labels: list[str] = Field(default_factory=list)
+
+
+class ImportUrlCreate(BaseModel):
+    url: str = Field(min_length=1, max_length=4000)
+    session_id: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=200)
+
+
+class CheckpointCreate(BaseModel):
+    force: bool = False
 
 
 def _json_loads(value: str | None, fallback: Any) -> Any:
@@ -80,7 +106,7 @@ def _json_loads(value: str | None, fallback: Any) -> Any:
         return fallback
 
 
-def _session_json(row: Any) -> dict[str, Any]:
+def _session_json(row: Any, continued_from_title: str | None = None) -> dict[str, Any]:
     return {
         "id": row["id"],
         "title": row["title"],
@@ -93,7 +119,21 @@ def _session_json(row: Any) -> dict[str, Any]:
         "created_at": row["created_at"],
         "started_at": row["started_at"],
         "archived_at": row["archived_at"],
+        "continued_from": row["continued_from"] if "continued_from" in row.keys() else "",
+        "continued_from_title": continued_from_title,
     }
+
+
+def _continued_from_title(conn: Any, row: Any) -> str | None:
+    source_id = row["continued_from"] if "continued_from" in row.keys() else ""
+    if not source_id:
+        return None
+    source = conn.execute("SELECT title FROM capture_session WHERE id = ?", (source_id,)).fetchone()
+    return str(source["title"]) if source is not None else None
+
+
+def _session_json_with_conn(conn: Any, row: Any) -> dict[str, Any]:
+    return _session_json(row, _continued_from_title(conn, row))
 
 
 def _role_for_usage(usage_mode: str, vision_status: str, vision_recommendation: str) -> str:
@@ -118,6 +158,7 @@ def _attachment_json(
         "mime": row["mime"],
         "size": int(row["size_bytes"] or 0),
         "parse_status": row["parse_status"],
+        "parse_error": row["parse_error"] or "",
         "usage_mode": usage_mode if usage_mode is not None else row["usage_mode"],
         "resolved_role": resolved_role if resolved_role is not None else row["resolved_role"],
         "vision_status": row["vision_status"],
@@ -132,11 +173,17 @@ def _message_json(conn: Any, row: Any) -> dict[str, Any]:
         "WHERE ma.message_id = ? ORDER BY ma.ordinal",
         (row["id"],),
     ).fetchall()
+    labels = [label_row["label"] for label_row in conn.execute(
+        "SELECT label FROM message_label WHERE message_id = ?", (row["id"],)
+    ).fetchall()]
     return {
         "id": row["id"],
         "seq": row["seq"],
         "kind": row["kind"],
         "text": row["text"],
+        "source_url": row["source_url"] if "source_url" in row.keys() else "",
+        "source_title": row["source_title"] if "source_title" in row.keys() else "",
+        "labels": normalize_labels(labels),
         "created_at": row["created_at"],
         "attachments": [
             _attachment_json(item, item["ma_usage_mode"], item["ma_resolved_role"])
@@ -156,6 +203,10 @@ def _artifact_json(row: Any) -> dict[str, Any]:
         "created_at": row["created_at"],
         "covered_from_seq": row["covered_from_seq"],
         "covered_to_seq": row["covered_to_seq"],
+        "parent_id": row["parent_id"] if "parent_id" in row.keys() else None,
+        "source_refs": _json_loads(row["source_refs_json"] if "source_refs_json" in row.keys() else None, []),
+        "anchors": _json_loads(row["anchors_json"] if "anchors_json" in row.keys() else None, []),
+        "meta": _json_loads(row["meta_json"] if "meta_json" in row.keys() else None, {}),
         "prompt_version": row["prompt_version"],
         "model": row["model"],
     }
@@ -179,9 +230,9 @@ def _load_session(conn: Any, session_id: str) -> Any:
 def _fetch_session_json(session_id: str) -> dict[str, Any]:
     with read_conn() as conn:
         row = _load_session(conn, session_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="纪要不存在")
-    return _session_json(row)
+        if row is None:
+            raise HTTPException(status_code=404, detail="纪要不存在")
+        return _session_json_with_conn(conn, row)
 
 
 @router.get("/config")
@@ -189,19 +240,45 @@ async def get_config() -> dict[str, Any]:
     settings = get_settings()
     llm = get_llm_config()
     return {
+        "version": APP_VERSION,
         "llm": {
             "model_fast": llm.model_fast,
             "model_strong": llm.model_strong,
             "model_vision": llm.model_vision,
             "mock": llm.mock,
             "configured": llm.configured,
+            "context_window": llm.context_window,
         },
         "limits": {"max_upload_mb": settings.max_upload_mb},
-        "capabilities": {"supports_images": llm.supports_images},
+        "capabilities": {
+            "supports_images": llm.supports_images,
+            "url_import": settings.url_import_enabled,
+            "document_extract": True,
+            "labels": True,
+            "jsonl": True,
+            "sse": True,
+            "hierarchical_summary": True,
+        },
         "summary": {
             "min_records": settings.min_summary_records,
             "default_auto_seconds": settings.default_auto_summary_seconds,
             "auto_options": list(AUTO_SUMMARY_OPTIONS),
+            "direct_max_tokens": settings.summary_direct_max_tokens,
+            "map_max_tokens": settings.summary_map_max_tokens,
+            "reduce_max_tokens": settings.summary_reduce_max_tokens,
+            "reduce_fanout": settings.summary_reduce_fanout,
+        },
+        "labels": {"options": LABEL_OPTIONS},
+        "prompt_versions": {
+            "rolling": ROLLING_PROMPT_VERSION,
+            "segment": SEGMENT_PROMPT_VERSION,
+            "rollup": ROLLUP_PROMPT_VERSION,
+            "checkpoint": CHECKPOINT_PROMPT_VERSION,
+        },
+        "url_import": {
+            "enabled": settings.url_import_enabled,
+            "max_chars": settings.url_import_max_chars,
+            "timeout_seconds": settings.url_import_timeout_seconds,
         },
     }
 
@@ -213,10 +290,14 @@ async def get_llm_settings() -> dict[str, Any]:
 
 @router.put("/settings/llm")
 async def put_llm_settings(body: LLMSettingsUpdate) -> dict[str, Any]:
-    payload = body.model_dump(exclude_unset=True)
+    raw = body.model_dump(exclude_unset=True)
+    payload = {key: value for key, value in raw.items() if value is not None or key == "summary_preference"}
     if "base_url" in payload and payload["base_url"] is not None:
         payload["base_url"] = str(payload["base_url"]).strip()
-    update_llm_config(payload)
+    try:
+        update_llm_config(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return public_llm_config()
 
 
@@ -225,10 +306,87 @@ async def test_llm_settings() -> dict[str, Any]:
     return await test_connection()
 
 
+@router.get("/diagnostics")
+async def get_diagnostics() -> dict[str, Any]:
+    """系统自检：配置占位符、目录权限、任务队列、近期模型错误与预算（不返回任何密钥明文）。"""
+    return diagnostics.build_diagnostics()
+
+
+async def _prepare_inherited_context(source_id: str, user_context: str) -> tuple[str, dict[str, Any] | None, list[str]]:
+    """为「继承上一场」生成/复用 checkpoint，并把要点并入新会话背景。"""
+    with read_conn() as conn:
+        source = _load_session(conn, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="要继承的纪要不存在")
+        artifact = None
+        if source["head_artifact_id"]:
+            artifact = conn.execute(
+                "SELECT * FROM summary_artifact WHERE id = ?", (source["head_artifact_id"],)
+            ).fetchone()
+        if artifact is None:
+            artifact = conn.execute(
+                "SELECT * FROM summary_artifact WHERE scope = 'session' AND target_id = ? "
+                "ORDER BY version DESC LIMIT 1",
+                (source_id,),
+            ).fetchone()
+        if artifact is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"纪要「{source['title']}」还没有可继承的总结；请先生成总结或选择其它纪要。",
+            )
+    warnings: list[str] = []
+    try:
+        checkpoint = await summarize.ensure_checkpoint(source_id)
+        checkpoint = dict(checkpoint)
+        checkpoint.pop("cached", None)
+    except summarize.CheckpointError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - 模型不可用时回退到确定性要点，不阻塞新会话
+        with read_conn() as conn:
+            source = _load_session(conn, source_id)
+            artifact = conn.execute(
+                "SELECT * FROM summary_artifact WHERE scope = 'session' AND target_id = ? "
+                "ORDER BY version DESC LIMIT 1",
+                (source_id,),
+            ).fetchone()
+        content = _json_loads(artifact["content_json"] if artifact is not None else None, {})
+        anchors = _json_loads(
+            artifact["anchors_json"] if artifact is not None and "anchors_json" in artifact.keys() else None, []
+        )
+        fallback_content = summarize.build_fallback_checkpoint(
+            dict(source) if source is not None else {}, content if isinstance(content, dict) else {}, anchors if isinstance(anchors, list) else []
+        )
+        checkpoint = {
+            "id": None,
+            "session_id": source_id,
+            "covered_to_seq": int(source["head_seq"] or 0) if source is not None else 0,
+            "content": fallback_content,
+            "md": summarize.render_checkpoint_markdown(fallback_content),
+            "model": "deterministic",
+            "prompt_version": "fallback-v1",
+            "created_at": now(),
+            "fallback": True,
+        }
+        warnings.append(f"生成续接要点时模型暂不可用，已用最新总结确定性生成：{exc}")
+    source_title = str(source["title"] or "未命名纪要") if source is not None else "未命名纪要"
+    digest = summarize.render_checkpoint_markdown(checkpoint.get("content") or {})
+    inherited = f"【继承自《{source_title}》的要点】\n{digest}" if digest else f"【继承自《{source_title}》】"
+    combined = (user_context.strip() + "\n\n" if user_context.strip() else "") + inherited
+    if len(combined) > 2000:
+        combined = combined[:1999] + "…"
+        warnings.append("继承要点较长，已截断到背景 2000 字上限；完整要点可通过该纪要的「续接要点」查看。")
+    return combined, checkpoint, warnings
+
+
 @router.post("/sessions")
 async def create_session(body: SessionCreate) -> dict[str, Any]:
     title = (body.title or "").strip() or "未命名纪要"
     context = (body.context or "").strip()
+    continue_from = (body.continue_from or "").strip()
+    checkpoint_payload: dict[str, Any] | None = None
+    warnings: list[str] = []
+    if continue_from:
+        context, checkpoint_payload, warnings = await _prepare_inherited_context(continue_from, context)
     timestamp = now()
     session_id = next_ulid()
     archived_id: Optional[str] = None
@@ -250,16 +408,31 @@ async def create_session(body: SessionCreate) -> dict[str, Any]:
                 (timestamp, timestamp, archived_id),
             )
         conn.execute(
-            "INSERT INTO capture_session (id, owner_id, title, context_text, status, started_at, auto_summary_seconds, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)",
+            "INSERT INTO capture_session (id, owner_id, title, context_text, continued_from, status, started_at, auto_summary_seconds, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
             (
-                session_id, db.get_owner_id(), title, context, timestamp,
+                session_id, db.get_owner_id(), title, context, continue_from, timestamp,
                 default_interval, timestamp, timestamp,
             ),
         )
     if archived_id:
         jobs.cancel_rolling_jobs(archived_id)
-    return {"session": _fetch_session_json(session_id)}
+        with read_conn() as conn:
+            archived_row = _load_session(conn, archived_id)
+            archived_payload = _session_json_with_conn(conn, archived_row) if archived_row is not None else None
+        if archived_payload is not None:
+            events.publish("session_archived", session_id=archived_id, data={"session": archived_payload, "reason": "new_session"})
+    session_payload = _fetch_session_json(session_id)
+    events.publish(
+        "session_created",
+        session_id=session_id,
+        data={
+            "session": session_payload,
+            "archived_session_id": archived_id,
+            "continued_from": continue_from or None,
+        },
+    )
+    return {"session": session_payload, "checkpoint": checkpoint_payload, "warnings": warnings}
 
 
 @router.get("/sessions")
@@ -268,7 +441,8 @@ async def list_sessions() -> dict[str, Any]:
         rows = conn.execute(
             "SELECT * FROM capture_session ORDER BY created_at DESC LIMIT 20"
         ).fetchall()
-    return {"items": [_session_json(row) for row in rows]}
+        items = [_session_json_with_conn(conn, row) for row in rows]
+    return {"items": items}
 
 
 @router.get("/sessions/{session_id}")
@@ -311,7 +485,9 @@ async def patch_session(session_id: str, body: SessionPatch) -> dict[str, Any]:
             session = _load_session(conn, session_id)
         if session is not None and session["status"] == "active":
             jobs.reset_rolling_job(session_id)
-    return {"session": _fetch_session_json(session_id)}
+    payload = _fetch_session_json(session_id)
+    events.publish("session_updated", session_id=session_id, data={"session": payload})
+    return {"session": payload}
 
 
 @router.post("/sessions/{session_id}/archive")
@@ -328,7 +504,29 @@ async def archive_session(session_id: str) -> dict[str, Any]:
             (now(), now(), session_id),
         )
     jobs.cancel_rolling_jobs(session_id)
-    return {"session": _fetch_session_json(session_id)}
+    payload = _fetch_session_json(session_id)
+    events.publish("session_archived", session_id=session_id, data={"session": payload, "reason": "manual"})
+    return {"session": payload}
+
+
+@router.get("/sessions/{session_id}/checkpoint")
+async def get_session_checkpoint(session_id: str) -> dict[str, Any]:
+    session_payload = _fetch_session_json(session_id)
+    return {"session": session_payload, "checkpoint": summarize.get_latest_checkpoint(session_id)}
+
+
+@router.post("/sessions/{session_id}/checkpoint")
+async def create_session_checkpoint(session_id: str, body: CheckpointCreate | None = None) -> dict[str, Any]:
+    """生成/复用续接要点（供「继承上一场」或跨会话回顾使用）；归档纪要也可生成。"""
+    session_payload = _fetch_session_json(session_id)
+    force = bool(body.force) if body is not None else False
+    try:
+        checkpoint = await summarize.ensure_checkpoint(session_id, force=force)
+    except summarize.CheckpointError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LLMError as exc:
+        raise HTTPException(status_code=502, detail=f"生成续接要点失败：{exc}") from exc
+    return {"session": session_payload, "checkpoint": checkpoint}
 
 
 @router.post("/sessions/{session_id}/refresh-summary")
@@ -399,12 +597,23 @@ async def get_minutes(session_id: str) -> dict[str, Any]:
         ).fetchall()
     live_job = jobs.get_live_rolling_job(session_id)
     summarizing = session["status"] == "active" and jobs.is_summarizing_job(live_job)
+    summary_job = None
+    if live_job is not None:
+        summary_job = {
+            "id": live_job["id"],
+            "status": live_job["status"],
+            "attempts": int(live_job["attempts"] or 0),
+            "max_attempts": int(live_job["max_attempts"] or 5),
+            "scheduled_at": int(live_job["scheduled_at"] or 0),
+            "last_error": (live_job["last_error"] or "")[:300],
+        }
     return {
         "session_status": session["status"],
         "head_seq": int(session["head_seq"] or 0),
         "auto_summary_seconds": int(session["auto_summary_seconds"] or 0),
         "summarizing": bool(summarizing),
         "summary_job_status": live_job["status"] if live_job is not None else None,
+        "summary_job": summary_job,
         "minutes": _minutes_json(minutes) if minutes is not None else None,
         "artifact": _artifact_json(artifact) if artifact is not None else None,
         "versions": [dict(row) for row in versions],
@@ -517,6 +726,11 @@ async def _render_ai_document_html(session_id: str, force: bool = False) -> tupl
 async def preview_ai_document(session_id: str, body: AiPreviewCreate) -> dict[str, Any]:
     """让大模型按内容类型生成 HTML 排版，并返回可直接在弹窗中预览的完整 HTML（图片已内嵌）。"""
     html_text, filename, meta = await _render_ai_document_html(session_id, force=body.force)
+    events.publish(
+        "ai_layout_ready",
+        session_id=session_id,
+        data={"session_id": session_id, "document": meta},
+    )
     return {"html": html_text, "filename": filename, "document": meta}
 
 
@@ -571,6 +785,11 @@ async def export_session(session_id: str, body: ExportCreate) -> dict[str, Any]:
                 str(target), filename, target.stat().st_size, timestamp, timestamp,
             ),
         )
+    events.publish(
+        "export_ready",
+        session_id=session_id,
+        data={"session_id": session_id, "export_id": export_id, "filename": filename, "engine": engine},
+    )
     return {
         "export": {
             "id": export_id,
@@ -668,7 +887,23 @@ async def upload_file(file: UploadFile = File(...), usage_mode: str = Form("auto
 
     ext, parse_status, parse_error = _detect_text(filename, mime, total)
     text_content = ""
-    if parse_status == "parsed":
+    is_pdf = ext == "pdf" or mime == "application/pdf"
+    is_docx = ext == "docx" or mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if is_pdf or is_docx:
+        from . import importers
+
+        extracted = await asyncio.to_thread(
+            importers.extract_document,
+            filename,
+            mime,
+            data,
+            max_mb=settings.document_extract_max_mb,
+            max_chars=settings.document_extract_max_chars,
+        )
+        parse_status = str(extracted.get("parse_status") or "failed")
+        text_content = str(extracted.get("text_content") or "")
+        parse_error = str(extracted.get("parse_error") or "")
+    elif parse_status == "parsed":
         try:
             text_content = data.decode("utf-8")[:50_000]
         except UnicodeDecodeError:
@@ -727,7 +962,7 @@ async def create_message(body: MessageCreate) -> dict[str, Any]:
             session_row = _load_session(conn, existing["capture_session_id"]) if existing["capture_session_id"] else None
             return {
                 "message": _message_json(conn, existing),
-                "session": _session_json(session_row) if session_row is not None else None,
+                "session": _session_json_with_conn(conn, session_row) if session_row is not None else None,
             }
     
         target_session_id = body.capture_session_id
@@ -849,9 +1084,21 @@ async def create_message(body: MessageCreate) -> dict[str, Any]:
     with read_conn() as conn:
         session_data = _load_session(conn, target_session_id) if target_session_id else None
         payload_message = _message_json(conn, created)
+        session_payload = _session_json_with_conn(conn, session_data) if session_data is not None else None
+    events.publish(
+        "message_created",
+        session_id=target_session_id,
+        data={
+            "message_id": message_id,
+            "seq": seq,
+            "kind": kind,
+            "source": "text",
+            "session": session_payload,
+        },
+    )
     return {
         "message": payload_message,
-        "session": _session_json(session_data) if session_data is not None else None,
+        "session": session_payload,
     }
 
 
@@ -874,3 +1121,272 @@ async def list_messages(session_id: Optional[str] = None, limit: int = 100) -> d
             rows = list(reversed(rows))
         items = [_message_json(conn, row) for row in rows]
     return {"items": items}
+
+
+
+# --------------------------------------------------------------------------- #
+# 消息标注 / URL 剪藏 / 事件流 / JSONL 备份
+# --------------------------------------------------------------------------- #
+
+
+@router.put("/messages/{message_id}/labels")
+async def put_message_labels(message_id: str, body: LabelsUpdate) -> dict[str, Any]:
+    """替换式保存一条消息的用户标注；标签是用户显式高置信提示，会进入总结 prompt 与导出。"""
+    raw_labels = [str(item).strip() for item in body.labels if str(item).strip()]
+    if not is_valid_labels(raw_labels):
+        raise HTTPException(
+            status_code=400,
+            detail="未知标签；可用标签：" + " / ".join(f"{item['value']}（{item['label']}）" for item in LABEL_OPTIONS),
+        )
+    labels = normalize_labels(raw_labels)
+    timestamp = now()
+    with write_tx() as conn:
+        row = conn.execute(
+            "SELECT * FROM message WHERE id = ? AND owner_id = ?", (message_id, db.get_owner_id())
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="消息不存在")
+        conn.execute("DELETE FROM message_label WHERE message_id = ?", (message_id,))
+        for label in labels:
+            conn.execute(
+                "INSERT INTO message_label (message_id, label, created_at) VALUES (?, ?, ?)",
+                (message_id, label, timestamp),
+            )
+        session_id = row["capture_session_id"]
+        seq = row["seq"]
+    with read_conn() as conn:
+        updated = conn.execute("SELECT * FROM message WHERE id = ?", (message_id,)).fetchone()
+        payload = _message_json(conn, updated)
+    events.publish(
+        "labels_updated",
+        session_id=session_id,
+        data={"message_id": message_id, "seq": seq, "session_id": session_id, "labels": labels},
+    )
+    return {"message": payload}
+
+
+@router.post("/import/url")
+async def import_url(body: ImportUrlCreate) -> dict[str, Any]:
+    """收藏一个网页：抓取可读正文，作为一条记录写入当前进行中纪要（或随手记录）。"""
+    from . import importers
+
+    settings = get_settings()
+    if not settings.url_import_enabled:
+        raise HTTPException(status_code=400, detail="URL 剪藏功能已关闭；可在 .env 设置 URL_IMPORT_ENABLED=1 开启")
+    raw_url = (body.url or "").strip()
+    try:
+        normalized_url = importers.validate_url(raw_url, allow_private=settings.url_import_allow_private)
+    except importers.ImportUrlError as exc:
+        raise HTTPException(status_code=int(getattr(exc, "status_code", 400) or 400), detail=str(exc)) from exc
+    try:
+        fetched = await importers.fetch_url(
+            normalized_url,
+            timeout=settings.url_import_timeout_seconds,
+            max_chars=settings.url_import_max_chars,
+            max_bytes=settings.url_import_max_mb * 1024 * 1024,
+            allow_private=settings.url_import_allow_private,
+        )
+    except importers.ImportUrlError as exc:
+        status_code = int(getattr(exc, "status_code", 502) or 502)
+        hint = str(getattr(exc, "hint", "") or "").strip()
+        detail = str(exc) + (f"（{hint}）" if hint else "")
+        raise HTTPException(status_code=status_code, detail=detail) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"抓取链接失败：{exc}") from exc
+    extracted_text = str(fetched.get("text") or "").strip()
+    if not extracted_text:
+        raise HTTPException(status_code=422, detail="链接没有可提取的正文内容；请确认页面可公开访问，或改为手动粘贴正文")
+    source_url = str(fetched.get("final_url") or normalized_url).strip()[:2000]
+    title = ((body.title or "").strip() or str(fetched.get("title") or "").strip() or source_url)[:200]
+    timestamp = now()
+    message_id = next_ulid()
+    target_session_id = (body.session_id or "").strip() or None
+    with read_conn() as conn:
+        if target_session_id:
+            session_row = _load_session(conn, target_session_id)
+            if session_row is None:
+                raise HTTPException(status_code=404, detail="纪要不存在")
+            if session_row["status"] != "active":
+                raise HTTPException(status_code=409, detail="纪要已归档，不能继续追加记录")
+        else:
+            session_row = conn.execute(
+                "SELECT * FROM capture_session WHERE owner_id = ? AND status = 'active' LIMIT 1",
+                (db.get_owner_id(),),
+            ).fetchone()
+            target_session_id = session_row["id"] if session_row is not None else None
+    with write_tx() as conn:
+        seq: Optional[int] = None
+        if target_session_id:
+            updated = conn.execute(
+                "UPDATE capture_session SET head_seq = head_seq + 1, updated_at = ? WHERE id = ? RETURNING head_seq",
+                (timestamp, target_session_id),
+            ).fetchone()
+            seq = int(updated["head_seq"])
+            session_row = _load_session(conn, target_session_id)
+        conn.execute(
+            "INSERT INTO message (id, owner_id, capture_session_id, seq, role, kind, text, derived_text, source_url, source_title, status, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'user', 'text', ?, '', ?, ?, 'ready', ?, ?)",
+            (
+                message_id, db.get_owner_id(), target_session_id, seq,
+                extracted_text, source_url, title, timestamp, timestamp,
+            ),
+        )
+        created = conn.execute("SELECT * FROM message WHERE id = ?", (message_id,)).fetchone()
+    if target_session_id:
+        jobs.ensure_rolling_job(target_session_id)
+    with read_conn() as conn:
+        payload_message = _message_json(conn, created)
+        session_payload = (
+            _session_json_with_conn(conn, session_row)
+            if target_session_id and session_row is not None
+            else None
+        )
+    events.publish(
+        "message_created",
+        session_id=target_session_id,
+        data={
+            "message_id": message_id,
+            "seq": seq,
+            "kind": "text",
+            "source": "url",
+            "session": session_payload,
+        },
+    )
+    return {
+        "message": payload_message,
+        "session": session_payload,
+        "source": {
+            "url": normalized_url,
+            "final_url": source_url,
+            "title": title,
+            "excerpt": str(fetched.get("excerpt") or extracted_text[:160]),
+            "chars": int(fetched.get("chars") or len(extracted_text)),
+            "truncated": bool(fetched.get("truncated")),
+        },
+    }
+
+
+@router.get("/events")
+async def stream_events(
+    request: Request,
+    session_id: Optional[str] = None,
+    since_id: int = 0,
+    last_event_id: Optional[str] = Header(default=None, alias="Last-Event-ID"),
+) -> StreamingResponse:
+    """SSE 事件流：总结进度、重试、消息/标签/会话/导出等状态变更；支持断线回放与心跳。"""
+
+    async def event_generator():
+        after = int(since_id or 0)
+        if last_event_id:
+            try:
+                after = max(after, int(last_event_id.strip()))
+            except (TypeError, ValueError):
+                pass
+        queue, unsubscribe = events.subscribe(session_id or None)
+        seen: set[int] = set()
+        try:
+            yield ": connected\n\n"
+            for event in events.recent_events(session_id or None, after_id=after, limit=500):
+                seen.add(int(event["id"]))
+                yield events.format_sse(event)
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                event_id = int(event["id"])
+                if event_id in seen:
+                    continue
+                seen.add(event_id)
+                yield events.format_sse(event)
+                if len(seen) > 1000:
+                    seen = {event_id}
+        except asyncio.CancelledError:
+            raise
+        finally:
+            unsubscribe()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/events/recent")
+async def recent_events(
+    session_id: Optional[str] = None,
+    after_id: int = 0,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """读取环形缓冲中的最近事件（调试、测试与 Agent 追赶用）。"""
+    return {
+        "events": events.recent_events(session_id or None, after_id=after_id, limit=limit),
+        "latest_id": events.latest_event_id(),
+    }
+
+
+@router.get("/sessions/{session_id}/export/jsonl")
+async def export_session_jsonl(session_id: str, include_files: bool = True) -> Response:
+    """下载会话 JSONL 备份（事件日志格式；include_files=1 时内嵌附件 base64）。"""
+    from . import session_io
+
+    with read_conn() as conn:
+        exists = _load_session(conn, session_id)
+    if exists is None:
+        raise HTTPException(status_code=404, detail="纪要不存在")
+    try:
+        jsonl_text, filename, _stats = await asyncio.to_thread(
+            session_io.build_session_jsonl, session_id, include_files=bool(include_files)
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    headers = {
+        "Content-Disposition": f"attachment; filename=\"session.jsonl\"; filename*=UTF-8''{quote(filename)}",
+    }
+    return Response(content=jsonl_text, media_type="application/x-ndjson; charset=utf-8", headers=headers)
+
+
+@router.post("/sessions/import")
+async def import_session_jsonl(
+    request: Request,
+    activate: bool = False,
+    archive_current: bool = False,
+) -> dict[str, Any]:
+    """导入会话 JSONL 备份；默认作为归档会话恢复，activate=1 时遵守单 active 规则。"""
+    from . import session_io
+
+    settings = get_settings()
+    raw = await request.body()
+    max_bytes = int(settings.import_max_mb * 1024 * 1024)
+    if len(raw) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"JSONL 备份超过 {settings.import_max_mb}MB 上限")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="JSONL 备份不是 UTF-8 编码") from exc
+    try:
+        result = await asyncio.to_thread(
+            session_io.import_session_jsonl, text, activate=bool(activate), archive_current=bool(archive_current)
+        )
+    except session_io.SessionImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except session_io.ActiveSessionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    session_id = str(result.get("session_id") or (result.get("session") or {}).get("id") or "")
+    if not session_id:
+        raise HTTPException(status_code=500, detail="导入完成但未返回会话 ID")
+    session_payload = _fetch_session_json(session_id)
+    events.publish(
+        "session_imported",
+        session_id=session_id,
+        data={"session": session_payload, "stats": result.get("stats") or {}},
+    )
+    return {"session": session_payload, "stats": result.get("stats") or {}, "warnings": result.get("warnings") or []}

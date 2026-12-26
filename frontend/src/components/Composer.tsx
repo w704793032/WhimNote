@@ -19,6 +19,8 @@ interface ComposerProps {
   disabledReason: string | null;
   maxUploadMb: number;
   supportsImages: boolean;
+  /** 服务端是否启用链接剪藏（capabilities.url_import，缺省视为启用）。 */
+  urlImportEnabled?: boolean;
   notify: NotifyFn;
   onSent: (message: ChatMessage, returnedSession: Session | null) => void;
 }
@@ -59,6 +61,7 @@ export function Composer({
   disabledReason,
   maxUploadMb,
   supportsImages,
+  urlImportEnabled = true,
   notify,
   onSent,
 }: ComposerProps) {
@@ -67,6 +70,14 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 链接剪藏（v0.5）：工具栏入口 + 内联面板，不改变原有发送流程。
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkTitle, setLinkTitle] = useState('');
+  const [linkImporting, setLinkImporting] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
 
   const locked = disabledReason !== null;
   const placeholder = locked
@@ -84,6 +95,67 @@ export function Composer({
       return next.length === previous.length ? previous : next;
     });
   }, [supportsImages]);
+
+  // 输入框禁用（归档/丢弃）或切换会话时，收起链接收藏面板。
+  useEffect(() => {
+    setLinkOpen(false);
+    setLinkError(null);
+  }, [captureSessionId, disabledReason]);
+
+  const openLinkPanel = () => {
+    if (locked || sending || linkImporting || !urlImportEnabled) return;
+    if (linkOpen) {
+      setLinkOpen(false);
+      setLinkError(null);
+      return;
+    }
+    setLinkError(null);
+    setLinkOpen(true);
+    window.setTimeout(() => linkInputRef.current?.focus(), 30);
+  };
+
+  const closeLinkPanel = () => {
+    if (linkImporting) return;
+    setLinkOpen(false);
+    setLinkError(null);
+  };
+
+  const handleImportLink = async () => {
+    if (sending || linkImporting || locked) return;
+    const url = linkUrl.trim();
+    if (!url) {
+      setLinkError('请输入要收藏的链接地址。');
+      return;
+    }
+    if (!/^https?:\/\//i.test(url)) {
+      setLinkError('请输入以 http:// 或 https:// 开头的链接地址。');
+      return;
+    }
+    setLinkImporting(true);
+    setLinkError(null);
+    try {
+      const response = await api.importUrl({
+        url,
+        session_id: captureSessionId ?? null,
+        title: linkTitle.trim() || null,
+      });
+      if (!response?.message) throw new Error('后端未返回收藏的消息，请稍后重试');
+      onSent(response.message, response.session ?? null);
+      const source = response.source;
+      const label = (source?.title || source?.final_url || url).trim();
+      const truncatedNote = source?.truncated ? '（正文较长，已按上限截断）' : '';
+      notify(`已收藏链接「${label}」${truncatedNote}`, 'success');
+      setLinkOpen(false);
+      setLinkUrl('');
+      setLinkTitle('');
+    } catch (linkFailure) {
+      const message = errorMessage(linkFailure);
+      setLinkError(message);
+      notify(message, 'error');
+    } finally {
+      setLinkImporting(false);
+    }
+  };
 
   const addFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const picked = event.target.files ? Array.from(event.target.files) : [];
@@ -224,7 +296,7 @@ export function Composer({
   };
 
   const handleSend = async () => {
-    if (sending || locked) return;
+    if (sending || locked || linkImporting) return;
     const trimmed = text.trim();
     if (trimmed.length === 0 && files.length === 0) {
       const message = '请输入内容或选择文件后再发送。';
@@ -293,7 +365,7 @@ export function Composer({
     if (event.shiftKey) return;
     // Enter 直接发送。
     event.preventDefault();
-    if (sending || locked) return;
+    if (sending || locked || linkImporting) return;
     if (text.trim().length === 0 && files.length === 0) return;
     void handleSend();
   };
@@ -357,13 +429,113 @@ export function Composer({
         </div>
       )}
 
+      {linkOpen && (
+        <form
+          className="composer-link-panel"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleImportLink();
+          }}
+        >
+          <div className="composer-link-head">
+            <span className="composer-link-heading">
+              <Icon name="link" size={13} />
+              收藏链接
+            </span>
+            <span className="composer-link-target">
+              {captureSessionId ? '将加入当前纪要' : '将保存为随手记录'}
+            </span>
+            <button
+              type="button"
+              className="icon-btn composer-link-close"
+              aria-label="关闭链接收藏"
+              onClick={closeLinkPanel}
+              disabled={linkImporting}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+          <div className="composer-link-fields">
+            <input
+              ref={linkInputRef}
+              id="composer-link-url"
+              className="input composer-link-url"
+              type="url"
+              inputMode="url"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="https://example.com/article"
+              value={linkUrl}
+              disabled={locked || sending || linkImporting}
+              onChange={(event) => {
+                setLinkUrl(event.target.value);
+                if (linkError) setLinkError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') closeLinkPanel();
+              }}
+            />
+            <input
+              id="composer-link-title"
+              className="input composer-link-title"
+              type="text"
+              maxLength={200}
+              placeholder="标题（可选）"
+              value={linkTitle}
+              disabled={locked || sending || linkImporting}
+              onChange={(event) => setLinkTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') closeLinkPanel();
+              }}
+            />
+          </div>
+          {linkError && (
+            <div className="composer-link-error" role="alert">
+              <Icon name="alert" size={13} />
+              <span>{linkError}</span>
+            </div>
+          )}
+          <div className="composer-link-actions">
+            <span className="composer-link-hint">
+              抓取网页正文并保存为一条记录；失败不影响已有内容。
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={closeLinkPanel}
+              disabled={linkImporting}
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn btn-soft btn-sm"
+              disabled={locked || sending || linkImporting || linkUrl.trim().length === 0}
+            >
+              {linkImporting ? (
+                <>
+                  <Spinner size={12} />
+                  收藏中…
+                </>
+              ) : (
+                <>
+                  <Icon name="link" size={13} />
+                  收藏链接
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+      )}
+
       <div className="composer-input-row">
         <textarea
           className="textarea composer-textarea"
           rows={3}
           value={text}
           placeholder={placeholder}
-          disabled={locked || sending}
+          disabled={locked || sending || linkImporting}
           onChange={(event) => {
             setText(event.target.value);
             if (error) setError(null);
@@ -391,10 +563,25 @@ export function Composer({
           type="button"
           className="btn btn-ghost btn-sm"
           onClick={() => fileInputRef.current?.click()}
-          disabled={locked || sending}
+          disabled={locked || sending || linkImporting}
         >
           <Icon name="attach" size={14} />
           选择文件
+        </button>
+        <button
+          type="button"
+          className={`btn btn-ghost btn-sm${linkOpen ? ' is-active' : ''}`}
+          onClick={openLinkPanel}
+          disabled={locked || sending || linkImporting || !urlImportEnabled}
+          aria-expanded={linkOpen}
+          title={
+            !urlImportEnabled
+              ? '当前服务未启用链接剪藏'
+              : '收藏网页链接：抓取正文并保存为一条记录'
+          }
+        >
+          <Icon name="link" size={14} />
+          链接
         </button>
         <span className="composer-hint">
           {maxUploadMb > 0 ? `单个文件 ≤ ${maxUploadMb}MB · ` : ''}
@@ -405,7 +592,7 @@ export function Composer({
           type="button"
           className="btn btn-primary btn-sm composer-send"
           onClick={() => void handleSend()}
-          disabled={locked || sending}
+          disabled={locked || sending || linkImporting}
         >
           {sending ? (
             <>

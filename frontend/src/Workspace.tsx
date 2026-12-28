@@ -24,6 +24,7 @@ import { formatDateTime, sessionStatusMeta } from './lib/format';
 import { normalizeLabels } from './lib/labels';
 import { normalizeMessageList, sameMessageList, sortMessages, withMessage } from './lib/messages';
 import { TopBar } from './components/TopBar';
+import { MobileBridge } from './components/MobileBridge';
 import { Timeline } from './components/Timeline';
 import { Composer } from './components/Composer';
 import { SummaryPanel } from './components/SummaryPanel';
@@ -1305,6 +1306,7 @@ useEffect(() => {
 
   return (
     <div className="app-shell">
+      <MobileBridge />
       <TopBar
         session={session}
         activeSession={activeSession}

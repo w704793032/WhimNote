@@ -225,6 +225,26 @@ function parseFilenameFromDisposition(header: string | null): string | null {
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
+  // Android 混合 App：WebView 对 blob URL 的下载支持不稳定，改由原生写入「下载/WhimNote」。
+  const native = typeof window !== 'undefined' ? window.WhimNative : undefined;
+  if (native && typeof native.saveBase64File === 'function') {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const data = typeof reader.result === 'string' ? reader.result : '';
+          const comma = data.indexOf(',');
+          native.saveBase64File!(filename, blob.type || 'application/octet-stream', comma >= 0 ? data.slice(comma + 1) : data);
+        } catch {
+          // 忽略：原生保存失败时页面已有 Toast 提示。
+        }
+      };
+      reader.readAsDataURL(blob);
+      return;
+    } catch {
+      // 读取失败时回退到浏览器方式。
+    }
+  }
   const objectUrl = window.URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = objectUrl;

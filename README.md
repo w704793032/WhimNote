@@ -111,6 +111,16 @@ v0.6 不是多个版本的拼盘：**一个 WhimNote、一个 FastAPI 进程、�
 - **安全**：`/whimnote/api/*` 在鉴权之后；`127.0.0.1:8000` 不对公网开放；nginx 该 location 关闭缓冲以支持 SSE（读超时 900s），`client_max_body_size 210m`；`/_moechu/admin-auth` 仅内部子请求（公网直连 404）。
 - **验证**：临时 admin 账号经浏览器登录 → 今日/安排/行程/记录/回忆全部 200，`/whimnote/api/*` 前缀正确、SSE 正常、快捷添加任务并删除成功、0 console error/0 404；临时普通成员登录 → 403 页面且 `/whimnote/api/health` 拿不到；匿名 → 302 登录；真实 LLM 只读 turn 在远端 3.3 秒返回；重启 Docker 后 `moechu-auth` 自动恢复、重启 `whimnote` 后健康检查恢复正常。临时测试账号与临时密钥文件已删除。
 
+## Android 混合 App（HarmonyOS 4.2，v0.6.0 APK）
+
+2026-12-28 晚新增，面向华为 HarmonyOS 4.2（兼容 Android APK）的混合客户端；它不是纯 WebView 壳：页面/登录/数据仍走 `https://moechu.online/whimnote/`，原生层补了本地提醒、通知、文件与系统交互。
+
+- APK：`mobile/dist/whimnote-android-v0.6.0.apk`（SHA-256 `44e7d23a…dc96a`；详细校验与安装见 [mobile/README.md](mobile/README.md)）；包名 `online.moechu.whimnote`，minSdk 24 / targetSdk 33。
+- 原生能力：`AlarmManager` 本地闹钟（App 关闭也响）、`ReminderReceiver` 高优先级通知、`BootReceiver` 开机/更新后重排、`POST_NOTIFICATIONS`/`SCHEDULE_EXACT_ALARM` 权限引导、`WebView` 文件选择、导出文件保存到「下载/WhimNote」、HTTP 下载带 Cookie、外链系统浏览器、返回键、离线错误页、关 WebView 调试/禁明文。
+- 前端桥：`frontend/src/lib/mobileBridge.ts` + `components/MobileBridge.tsx`；仅在 `window.WhimNative` 注入时激活：打开/恢复/SSE 数据变化/每 60s 可见时同步服务端 scheduled 提醒到本地；`api.ts::triggerDownload` 在 App 内改走原生保存。
+- 边界：本版**没有服务端厂商推送**——在电脑上新建提醒且手机 App 一直没打开时不会立即通知；重复提醒只排下一次；要覆盖此场景需华为 Push Kit（AGC 开发者账号、签名绑定、服务端凭据）或常驻服务兜底，属下一阶段。无真机，目前完成编译、签名与模拟桥验证，待手机实测。
+- 构建工具链本机 `D:\AndroidTools`（JDK 17 + Android SDK 35 + Gradle 8.9），未入库；签名 keystore 在 `mobile/android/keystore/`（gitignored，不要外传/丢失）。
+
 ## v0.5 基线能力（全部保留）
 
 > **v0.5.1（2026-12-26）：访问口令已移除。** 打开页面直接进入工作台，不需要登录；API 也不再要求 `Authorization`。服务默认只监听 `127.0.0.1`，任何能访问该端口的人/进程都可读写数据——请勿把 8000 直接暴露到公网；远程使用请走 SSH 隧道或自行在反向代理层加鉴权。

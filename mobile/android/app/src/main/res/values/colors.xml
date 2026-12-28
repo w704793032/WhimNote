@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="whim_bg">#F4F2ED</color>
+    <color name="whim_accent">#2F6B57</color>
+    <color name="whim_accent_dark">#245545</color>
+</resources>

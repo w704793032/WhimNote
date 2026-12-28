@@ -4,7 +4,8 @@
 
 当前进度：**v0.6.0（2026-12-28）一步到位上线**——唯一 Agent Core + life / memory / travel / inbox 能力域 + 统一变更集；原 v0.5 纪要、图片与导出全部保留。
 
-> 本机正在运行：<http://127.0.0.1:8000>（**v0.6.0 免登录**，直接打开即进入「今日」；服务仅监听 127.0.0.1，请勿直接暴露公网）。
+> 本机正在运行：<http://127.0.0.1:8000>（**v0.6.0 免登录**，直接打开即进入「今日」；服务仅监听 127.0.0.1）。
+> 公网入口：<https://moechu.online/whimnote/>（统一登录，**仅管理员账号**可访问；普通成员与匿名访问被拒绝）。
 
 ## 界面预览
 
@@ -97,6 +98,18 @@ v0.6 不是多个版本的拼盘：**一个 WhimNote、一个 FastAPI 进程、�
 - 打开首页就是「今日」；顶部五个入口：今日 / 安排 / 行程 / 记录 / 回忆。顶栏「记一笔」直接回今日并聚焦主命令框；右上角「助理」或 Ctrl+K 随时打开全局对话。
 - 原有纪要操作都在「记录 → 纪要工作台」：开始记录、图片、链接、标注、总结、AI 排版、HTML 导出、JSONL 备份与原监听技能全部照旧。
 - 可选配置：`AMAP_WEB_SERVICE_KEY` / `AMAP_JS_KEY`（高德，用于行程地点/路线/天气/地图）；`SMTP_*`（仅发给自配收件人）；`TIMEZONE`（默认 `Asia/Shanghai`）；`AGENT_MAX_TURNS`、`LLM_TOOL_PROTOCOL=auto|native|json`、`INBOX_EXTRACT_ENABLED`、`REMINDER_POLL_SECONDS`、`BRIEF_TIME`。不配高德也能规划，路线为估算并标「天气待确认」。
+
+## 公网部署（moechu.online /whimnote/，仅管理员）
+
+2026-12-28 晚间已部署到远程服务器 `101.43.27.60`（Ubuntu 22.04，Python 3.10.12）。入口：**<https://moechu.online/whimnote/>**。
+
+- **鉴权**：沿用 `moechu.online` 的统一登录 `moechu-auth`；新增内部端点 `/_moechu/admin-auth`，要求会话为 `role=admin`。nginx 对 `/whimnote/` 做 `auth_request`：匿名 → 302 统一登录页；普通成员 → 403「已登录，但该页面拒绝访问」；管理员 → 正常进入。`moechu-auth` 原有的 4 个账号中只有 `w-j-y1995@163.com` 是 admin（本次未改密码）。
+- **架构**：同一台服务器；`whimnote.service`（systemd，User=whimnote）跑在 `127.0.0.1:8000`，代码 `/opt/whimnote/app`、数据 `/opt/whimnote/data`、配置 `/opt/whimnote/app/.env`（0600）；`moechu-auth` Docker 容器（`127.0.0.1:3050`）恢复运行并随 Docker 开机自启；`docker.service` 与 `whimnote.service` 均已 enable 并实测重启恢复。
+- **子路径支持**：前端改为相对 base（`base: './'`）并在运行时按 `location.pathname` 推导 API/SSE/附件/导出地址；同一份 `frontend/dist` 在本机根路径 `http://127.0.0.1:8000/` 和公网 `/whimnote/` 都可用。nginx `proxy_pass http://127.0.0.1:8000/` 去掉前缀。
+- **数据**：远端首次启动使用本机当晚快照（4 场 / 24 消息 / 3 附件 / 20 导出）；附件与导出的绝对路径已从 Windows 改为 `/opt/whimnote/data/...` 并验证 200。此后本地与远端为独立实例，不再自动同步。
+- **运维/回滚**：完整部署记录、备份路径与命令在 `D:\project\new_ideas\self-machine\whimnote-deploy\DEPLOY.md`（不在本仓库内；含 nginx/auth 备份目录、DB 备份路径、更新与回滚步骤）。
+- **安全**：`/whimnote/api/*` 在鉴权之后；`127.0.0.1:8000` 不对公网开放；nginx 该 location 关闭缓冲以支持 SSE（读超时 900s），`client_max_body_size 210m`；`/_moechu/admin-auth` 仅内部子请求（公网直连 404）。
+- **验证**：临时 admin 账号经浏览器登录 → 今日/安排/行程/记录/回忆全部 200，`/whimnote/api/*` 前缀正确、SSE 正常、快捷添加任务并删除成功、0 console error/0 404；临时普通成员登录 → 403 页面且 `/whimnote/api/health` 拿不到；匿名 → 302 登录；真实 LLM 只读 turn 在远端 3.3 秒返回；重启 Docker 后 `moechu-auth` 自动恢复、重启 `whimnote` 后健康检查恢复正常。临时测试账号与临时密钥文件已删除。
 
 ## v0.5 基线能力（全部保留）
 

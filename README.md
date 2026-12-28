@@ -165,6 +165,20 @@ Copy-Item .env.example .env
 
 健康检查：<http://127.0.0.1:8000/api/health>
 
+#### 后台常驻 / 登录自启（Windows，推荐）
+
+`uvicorn --reload` 会随终端或 DSH 会话结束而退出。需要长期在线时，用 `scripts\start_whimnote.ps1` 启动（日志写到 `backend\data\logs\whimnote-v06.out.log` / `whimnote-v06.err.log`），并注册**当前用户**的登录计划任务 `WhimNote`，这样关闭 DSH 后服务仍在、重新登录 Windows 会自动拉起。当前机器已注册并正在运行该任务：
+
+```powershell
+# 查看状态 / 启动（无需管理员；仅当前用户）
+Get-ScheduledTask -TaskName WhimNote | Select-Object TaskName,State
+Start-ScheduledTask -TaskName WhimNote
+# 手动前台运行（调试用，随终端退出）
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+若 8000 无法访问，先运行 `Start-ScheduledTask -TaskName WhimNote`，再访问健康检查；计划任务的启动脚本 `scripts\start_whimnote.ps1` 也兼容 Windows PowerShell 5.1，可手动运行。换机注册计划任务可复用 `docs\v06-实现说明.md` 中的注册命令。
+
 ### 3. 前端
 
 开发模式（热更新）：

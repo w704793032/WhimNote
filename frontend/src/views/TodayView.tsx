@@ -24,7 +24,6 @@ import {
   V06Error,
   V06Loading,
   V06Notice,
-  V06PageHead,
 } from '../components/v06';
 import { clockLabel, dateKeyFullLabel, friendlyDateTime, relativeDateLabel, todayDateKey } from './date';
 import { recurrenceLabel, taskKindLabel, taskKindTone, taskPriorityLabel } from './lifeLabels';
@@ -182,9 +181,30 @@ interface TodayViewProps {
   onNavigate: (view: MainView) => void;
   onOpenInbox: () => void;
   onInboxCount?: (count: number) => void;
+  /** 今日主命令框的「交给助理」。 */
+  onAskAssistant?: (text: string) => void;
+  /** 顶部「记一笔」切换过来时自动聚焦命令框。 */
+  focusCapture?: boolean;
+  onFocusCaptureConsumed?: () => void;
 }
 
-export function TodayView({ notify, eventState, onNavigate, onOpenInbox, onInboxCount }: TodayViewProps) {
+const QUICK_PROMPTS: { label: string; text: string }[] = [
+  { label: '今天有什么安排？', text: '今天有什么安排？' },
+  { label: '设个提醒', text: '明天下午三点提醒我交报告' },
+  { label: '规划周末', text: '这个周末带爸妈去成都，帮我规划一下' },
+  { label: '找回忆', text: '上次答应老王什么？' },
+];
+
+export function TodayView({
+  notify,
+  eventState,
+  onNavigate,
+  onOpenInbox,
+  onInboxCount,
+  onAskAssistant,
+  focusCapture = false,
+  onFocusCaptureConsumed,
+}: TodayViewProps) {
   const [today, setToday] = useState<TodayData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -204,13 +224,25 @@ export function TodayView({ notify, eventState, onNavigate, onOpenInbox, onInbox
   const [briefBusy, setBriefBusy] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
   const [inboxItemBusy, setInboxItemBusy] = useState<string | null>(null);
+  const [briefExpanded, setBriefExpanded] = useState(false);
 
   const reloadTimer = useRef<number | null>(null);
   const inboxTimer = useRef<number | null>(null);
   const captureTimer = useRef<number | null>(null);
+  const captureRef = useRef<HTMLTextAreaElement | null>(null);
   const onInboxCountRef = useRef(onInboxCount);
   onInboxCountRef.current = onInboxCount;
 
+  // 顶部「记一笔」切到今日时：聚焦命令框并滚到可见位置。
+  useEffect(() => {
+    if (!focusCapture) return;
+    window.requestAnimationFrame(() => {
+      captureRef.current?.focus();
+      captureRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+    onFocusCaptureConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusCapture]);
   const bumpToday = useCallback(() => setNonce((value) => value + 1), []);
   const bumpInbox = useCallback(() => setInboxNonce((value) => value + 1), []);
 
@@ -431,6 +463,18 @@ export function TodayView({ notify, eventState, onNavigate, onOpenInbox, onInbox
     }
   };
 
+  const handleAskAssistant = () => {
+    const text = captureText.trim();
+    if (!text) return;
+    if (onAskAssistant) {
+      onAskAssistant(text);
+      setCaptureText('');
+      setCaptureError(null);
+    } else {
+      notify('请从右下角打开助理再发送这句话。', 'info');
+    }
+  };
+
   const dateKey = today?.date || todayDateKey();
   const events = today?.events ?? [];
   const tasksDue = today?.tasks_due ?? [];
@@ -454,14 +498,37 @@ export function TodayView({ notify, eventState, onNavigate, onOpenInbox, onInbox
   const taskTotal = tasksDue.length + tasksOverdue.length;
   const previewInbox = inbox.slice(0, 5);
 
+  const nowSec = Math.floor(Date.now() / 1000);
+  const hasUrgentReminder = remindersDue.some(
+    (reminder) => Boolean(reminder.last_fired_at) || reminderTime(reminder) <= nowSec + 60,
+  );
+  const hasOpenToday =
+    events.length + tasksDue.length + tasksOverdue.length + waiting.length + remindersDue.length + pendingChanges.length > 0;
+  const briefPlain = (briefMd || briefText || briefLines.join(' '))
+    .replace(/[#>*_`~-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const briefPreview = !hasOpenToday
+    ? '今天没有日程、到期任务和待确认事项，轻松的一天。'
+    : briefPlain.length > 170 ? `${briefPlain.slice(0, 170)}…` : briefPlain;
+  const hourNow = new Date().getHours();
+  const greeting = hourNow < 6 ? '夜深了' : hourNow < 12 ? '早上好' : hourNow < 14 ? '中午好' : hourNow < 18 ? '下午好' : '晚上好';
+
   return (
     <div className="v06-view today-view">
       <div className="v06-page">
-        <V06PageHead
-          title="今日"
-          subtitle={`${dateKeyFullLabel(dateKey)} · ${today?.timezone || '本地时间'} · 提醒到点会在这里提示`}
-          actions={
-            <>
+        <header className="today-hero">
+          <div className="today-hero-head">
+            <div className="today-hero-text">
+              <div className="today-eyebrow">
+                {dateKeyFullLabel(dateKey)} · {today?.timezone || '本地时间'}
+              </div>
+              <h1 className="today-greeting">{greeting}，今天想记点什么？</h1>
+              <p className="today-hero-sub">
+                一句话交给助理：记任务、设提醒、排日程、查回忆或规划行程；也可以先丢进收件箱。
+              </p>
+            </div>
+            <div className="today-hero-tools">
               <button type="button" className="btn btn-ghost btn-sm" onClick={refreshAll} aria-label="刷新今日">
                 <Icon name="refresh" size={13} />
                 刷新
@@ -492,9 +559,103 @@ export function TodayView({ notify, eventState, onNavigate, onOpenInbox, onInbox
                   不支持桌面通知
                 </span>
               )}
-            </>
-          }
-        />
+            </div>
+          </div>
+
+          <form
+            className="today-command"
+            onSubmit={(event) => {
+              event.preventDefault();
+              handleAskAssistant();
+            }}
+          >
+            <div className="today-command-field">
+              <Icon name="sparkle" size={19} />
+              <textarea
+                ref={captureRef}
+                className="today-command-input"
+                rows={2}
+                value={captureText}
+                disabled={capturing}
+                aria-label="对助理说或快速记录"
+                placeholder="对助理说，或先记下一句话…"
+                onChange={(event) => setCaptureText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    handleAskAssistant();
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary today-command-send"
+                disabled={!captureText.trim() || capturing}
+                title="把这段话交给助理（Enter）"
+              >
+                <Icon name="send" size={14} />
+                交给助理
+              </button>
+            </div>
+            <div className="today-command-foot">
+              <div className="today-command-prompts" aria-label="试试这样问">
+                <span className="today-command-prompts-label">试试</span>
+                {QUICK_PROMPTS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="today-prompt-chip"
+                    onClick={() => {
+                      setCaptureText(item.text);
+                      captureRef.current?.focus();
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm today-inbox-submit"
+                disabled={!captureText.trim() || capturing}
+                onClick={() => void handleCapture()}
+                title="先收原文到收件箱，后台提炼任务/提醒/记忆建议"
+              >
+                {capturing ? <Spinner size={13} /> : <Icon name="inbox" size={13} />}
+                {capturing ? '记录中…' : '记到收件箱'}
+              </button>
+            </div>
+            <p className="today-command-hint">
+              Enter 交给助理 · Shift+Enter 换行 · 「记到收件箱」只收原文，稍后再给建议
+            </p>
+            {captureError ? (
+              <V06Notice tone="error" onClose={() => setCaptureError(null)}>{captureError}</V06Notice>
+            ) : null}
+          </form>
+
+          <div className="today-stats" aria-label="今日概览">
+            <div className="today-stat">
+              <span className="today-stat-label">今日日程</span>
+              <strong className="today-stat-num">{events.length}</strong>
+            </div>
+            <div className={taskTotal > 0 ? 'today-stat is-warn' : 'today-stat'}>
+              <span className="today-stat-label">待办任务</span>
+              <strong className="today-stat-num">{taskTotal}</strong>
+            </div>
+            <div className="today-stat">
+              <span className="today-stat-label">我在等</span>
+              <strong className="today-stat-num">{(today?.waiting ?? []).length}</strong>
+            </div>
+            <div className={remindersDue.length > 0 ? 'today-stat is-warn' : 'today-stat'}>
+              <span className="today-stat-label">今日提醒</span>
+              <strong className="today-stat-num">{remindersDue.length}</strong>
+            </div>
+            <div className={pendingChanges.length > 0 ? 'today-stat is-warn' : 'today-stat'}>
+              <span className="today-stat-label">待确认</span>
+              <strong className="today-stat-num">{pendingChanges.length}</strong>
+            </div>
+          </div>
+        </header>
 
         {error && today ? (
           <V06Notice tone="error" onClose={() => setError(null)}>
@@ -515,16 +676,22 @@ export function TodayView({ notify, eventState, onNavigate, onOpenInbox, onInbox
           )
         ) : (
           <>
+
             {remindersDue.length > 0 ? (
-              <section className="v06-card today-reminders" aria-label="到点提醒">
+              <section className="v06-card today-reminders" aria-label="今日提醒">
                 <div className="v06-card-head">
                   <h2 className="v06-card-title">
                     <span className="today-due-pulse" aria-hidden="true">
                       <Icon name="bell" size={15} />
                     </span>
-                    到点提醒
+                    {hasUrgentReminder ? '到点提醒' : '今日提醒'}
                   </h2>
-                  <span className="v06-card-count">{remindersDue.length}</span>
+                  <div className="v06-card-head-actions">
+                    <span className="v06-card-meta">
+                      {hasUrgentReminder ? '到点了，先处理一下' : '今天稍后；到点会在这里提示'}
+                    </span>
+                    <span className="v06-card-count">{remindersDue.length}</span>
+                  </div>
                 </div>
                 <div className="v06-card-body">
                   <ul className="today-reminder-list">
@@ -581,51 +748,175 @@ export function TodayView({ notify, eventState, onNavigate, onOpenInbox, onInbox
               </section>
             ) : null}
 
-            <section className="v06-card today-brief" aria-label="今日简报">
+
+            {pendingChanges.length > 0 ? (
+              <>
+            <section className="v06-card today-pending" aria-label="待确认变更">
               <div className="v06-card-head">
                 <h2 className="v06-card-title">
-                  <Icon name="sparkle" size={15} />
-                  今日简报
+                  <Icon name="shield" size={15} />
+                  待确认
+                </h2>
+                <span className="v06-card-count">{pendingChanges.length}</span>
+              </div>
+              <div className="v06-card-body">
+                {pendingChanges.length === 0 ? (
+                  <V06Empty
+                    compact
+                    icon="check"
+                    title="没有待确认的变更"
+                    description="收件箱建议和助理提出的修改会先出现在这里，确认后才会写入。"
+                  />
+                ) : (
+                  <div className="chg-list">
+                    {pendingChanges.map((change) => (
+                      <ChangeCard
+                        key={change.id}
+                        change={change}
+                        notify={notify}
+                        onChanged={() => {
+                          bumpToday();
+                          bumpInbox();
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+              </>
+            ) : null}
+
+            {inbox.length > 0 || inboxError || (inboxLoading && inbox.length === 0) ? (
+              <>
+            <section className="v06-card today-inbox" aria-label="收件箱建议">
+              <div className="v06-card-head">
+                <h2 className="v06-card-title">
+                  <Icon name="inbox" size={15} />
+                  收件箱建议
                 </h2>
                 <div className="v06-card-head-actions">
-                  {briefLabel ? <span className="v06-card-meta">{briefLabel}</span> : null}
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={briefBusy}
-                    onClick={() => void handleGenerateBrief()}
-                  >
-                    {briefBusy ? <Spinner size={13} /> : <Icon name="refresh" size={13} />}
-                    {brief ? '重新生成' : '生成简报'}
+                  {inbox.length > 0 ? <span className="v06-card-count">{inbox.length}</span> : null}
+                  <button type="button" className="v06-linkbtn" onClick={onOpenInbox}>
+                    查看全部收件箱
+                    <Icon name="chevron" size={12} />
                   </button>
                 </div>
               </div>
               <div className="v06-card-body">
-                {briefError ? (
-                  <V06Notice tone="error" onClose={() => setBriefError(null)}>{briefError}</V06Notice>
+                {inboxError ? (
+                  <V06Notice tone="error" onClose={() => setInboxError(null)}>
+                    <span>
+                      收件箱加载失败：{inboxError}{' '}
+                      <button type="button" className="v06-linkbtn" onClick={() => bumpInbox()}>
+                        重试
+                      </button>
+                    </span>
+                  </V06Notice>
                 ) : null}
-                {briefMd ? (
-                  <SimpleMarkdown text={briefMd} />
-                ) : briefText ? (
-                  <p className="today-brief-text">{briefText}</p>
-                ) : briefLines.length > 0 ? (
-                  <ul className="today-brief-lines">
-                    {briefLines.map((line) => (
-                      <li key={line}>{line}</li>
-                    ))}
-                  </ul>
-                ) : brief ? (
-                  <p className="v06-muted">简报已生成，但没有可展示的正文。</p>
-                ) : (
+                {inboxLoading && inbox.length === 0 ? (
+                  <V06Loading label="正在读取收件箱…" />
+                ) : inbox.length === 0 ? (
                   <V06Empty
                     compact
-                    icon="sparkle"
-                    title="今天的简报还没生成"
-                    description="点右上角「生成简报」，按今日日程、到期任务与待确认事项汇总。"
+                    icon="inbox"
+                    title="收件箱是空的"
+                    description="在上面写一句，原文会先进入收件箱；有把握的建议需要你确认后才会写入。"
                   />
+                ) : (
+                  <div className="today-inbox-list">
+                    {previewInbox.map((item) => {
+                      const message = item.message;
+                      const text = (message.text || '').trim();
+                      const href = safeHttpUrl(message.source_url);
+                      const busy = inboxItemBusy === message.id;
+                      const pendingCount = item.changes.filter((change) => String(change.status ?? 'pending') === 'pending').length;
+                      return (
+                        <article className="inbox-item today-inbox-item" key={message.id}>
+                          <div className="inbox-item-head">
+                            <span className="inbox-item-time">
+                              <Icon name="clock" size={12} /> {friendlyDateTime(message.created_at)}
+                            </span>
+                            {pendingCount > 0 ? (
+                              <V06Chip label={`${pendingCount} 条待确认`} tone="warn" />
+                            ) : null}
+                          </div>
+                          {text ? (
+                            <p className="inbox-item-text">
+                              <V06ClampText text={text} limit={260} />
+                            </p>
+                          ) : (
+                            <p className="inbox-item-text v06-muted">（无文字内容）</p>
+                          )}
+                          {href ? (
+                            <a className="inbox-source-link" href={href} target="_blank" rel="noopener noreferrer">
+                              <Icon name="link" size={12} /> {message.source_title || href}
+                            </a>
+                          ) : null}
+                          {(message.attachments ?? []).length > 0 ? (
+                            <div className="inbox-item-files">
+                              {(message.attachments ?? []).map((attachment) => (
+                                <span className="inbox-file-chip" key={attachment.id}>
+                                  <Icon name={attachment.mime?.startsWith('image/') ? 'image' : 'file'} size={12} />
+                                  {attachment.filename}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                          {item.changes.length > 0 ? (
+                            <div className="chg-list inbox-changes">
+                              {item.changes.map((change) => (
+                                <ChangeCard
+                                  key={change.id}
+                                  change={change}
+                                  notify={notify}
+                                  compact
+                                  onChanged={() => {
+                                    bumpInbox();
+                                    bumpToday();
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="v06-muted inbox-no-suggestion">还没有建议：可能仍在后台整理，稍后会自动刷新。</p>
+                          )}
+                          <div className="inbox-item-actions">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={busy}
+                              onClick={() => void handleInboxState(item, 'keep')}
+                            >
+                              <Icon name="note" size={13} />
+                              保留为笔记
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={busy}
+                              onClick={() => void handleInboxState(item, 'archive')}
+                            >
+                              <Icon name="inbox" size={13} />
+                              归档
+                            </button>
+                            {busy ? <Spinner size={13} /> : null}
+                          </div>
+                        </article>
+                      );
+                    })}
+                    {inbox.length > previewInbox.length ? (
+                      <button type="button" className="btn btn-ghost btn-sm today-inbox-more" onClick={onOpenInbox}>
+                        还有 {inbox.length - previewInbox.length} 条，去收件箱查看
+                        <Icon name="chevron" size={12} />
+                      </button>
+                    ) : null}
+                  </div>
                 )}
               </div>
             </section>
+              </>
+            ) : null}
 
             <div className="today-columns">
               <section className="v06-card today-events" aria-label="今日日程">
@@ -760,217 +1051,63 @@ export function TodayView({ notify, eventState, onNavigate, onOpenInbox, onInbox
               </section>
             </div>
 
-            <section className="v06-card today-pending" aria-label="待确认变更">
-              <div className="v06-card-head">
-                <h2 className="v06-card-title">
-                  <Icon name="shield" size={15} />
-                  待确认
-                </h2>
-                <span className="v06-card-count">{pendingChanges.length}</span>
-              </div>
-              <div className="v06-card-body">
-                {pendingChanges.length === 0 ? (
-                  <V06Empty
-                    compact
-                    icon="check"
-                    title="没有待确认的变更"
-                    description="收件箱建议和助理提出的修改会先出现在这里，确认后才会写入。"
-                  />
-                ) : (
-                  <div className="chg-list">
-                    {pendingChanges.map((change) => (
-                      <ChangeCard
-                        key={change.id}
-                        change={change}
-                        notify={notify}
-                        onChanged={() => {
-                          bumpToday();
-                          bumpInbox();
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            </section>
 
-            <section className="v06-card today-capture" aria-label="快速记录">
+            <section className="v06-card today-brief today-brief-compact" aria-label="今日简报">
               <div className="v06-card-head">
                 <h2 className="v06-card-title">
-                  <Icon name="note" size={15} />
-                  快速记录
-                </h2>
-                <span className="v06-card-meta">先收原文，再给建议</span>
-              </div>
-              <div className="v06-card-body">
-                <form
-                  className="today-capture-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void handleCapture();
-                  }}
-                >
-                  <textarea
-                    className="textarea today-capture-input"
-                    rows={3}
-                    value={captureText}
-                    disabled={capturing}
-                    aria-label="快速记录内容"
-                    placeholder="想到什么先记下来，例如：明天下午三点提醒我交报告；老王说下周一给我答复…"
-                    onChange={(event) => setCaptureText(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                        event.preventDefault();
-                        void handleCapture();
-                      }
-                    }}
-                  />
-                  <div className="today-capture-row">
-                    <span className="v06-hint">
-                      记到收件箱后，后台会尝试提炼任务、提醒、日程或记忆建议；Ctrl/⌘+Enter 提交。
-                    </span>
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      disabled={!captureText.trim() || capturing}
-                    >
-                      {capturing ? <Spinner size={14} /> : <Icon name="inbox" size={14} />}
-                      {capturing ? '记录中…' : '记到收件箱'}
-                    </button>
-                  </div>
-                  {captureError ? (
-                    <V06Notice tone="error" onClose={() => setCaptureError(null)}>{captureError}</V06Notice>
-                  ) : null}
-                </form>
-              </div>
-            </section>
-
-            <section className="v06-card today-inbox" aria-label="收件箱建议">
-              <div className="v06-card-head">
-                <h2 className="v06-card-title">
-                  <Icon name="inbox" size={15} />
-                  收件箱建议
+                  <Icon name="sparkle" size={15} />
+                  今日简报
+                  {briefLabel ? <span className="v06-card-meta today-brief-label">{briefLabel}</span> : null}
                 </h2>
                 <div className="v06-card-head-actions">
-                  {inbox.length > 0 ? <span className="v06-card-count">{inbox.length}</span> : null}
-                  <button type="button" className="v06-linkbtn" onClick={onOpenInbox}>
-                    查看全部收件箱
-                    <Icon name="chevron" size={12} />
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    aria-expanded={briefExpanded}
+                    onClick={() => setBriefExpanded((value) => !value)}
+                  >
+                    {briefExpanded ? '收起' : '展开简报'}
+                    <Icon name="chevron" size={12} className={briefExpanded ? 'today-chevron-up' : undefined} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={briefBusy}
+                    onClick={() => void handleGenerateBrief()}
+                  >
+                    {briefBusy ? <Spinner size={13} /> : <Icon name="refresh" size={13} />}
+                    {brief ? '重新生成' : '生成简报'}
                   </button>
                 </div>
               </div>
-              <div className="v06-card-body">
-                {inboxError ? (
-                  <V06Notice tone="error" onClose={() => setInboxError(null)}>
-                    <span>
-                      收件箱加载失败：{inboxError}{' '}
-                      <button type="button" className="v06-linkbtn" onClick={() => bumpInbox()}>
-                        重试
-                      </button>
-                    </span>
-                  </V06Notice>
-                ) : null}
-                {inboxLoading && inbox.length === 0 ? (
-                  <V06Loading label="正在读取收件箱…" />
-                ) : inbox.length === 0 ? (
-                  <V06Empty
-                    compact
-                    icon="inbox"
-                    title="收件箱是空的"
-                    description="在上面写一句，原文会先进入收件箱；有把握的建议需要你确认后才会写入。"
-                  />
-                ) : (
-                  <div className="today-inbox-list">
-                    {previewInbox.map((item) => {
-                      const message = item.message;
-                      const text = (message.text || '').trim();
-                      const href = safeHttpUrl(message.source_url);
-                      const busy = inboxItemBusy === message.id;
-                      const pendingCount = item.changes.filter((change) => String(change.status ?? 'pending') === 'pending').length;
-                      return (
-                        <article className="inbox-item today-inbox-item" key={message.id}>
-                          <div className="inbox-item-head">
-                            <span className="inbox-item-time">
-                              <Icon name="clock" size={12} /> {friendlyDateTime(message.created_at)}
-                            </span>
-                            {pendingCount > 0 ? (
-                              <V06Chip label={`${pendingCount} 条待确认`} tone="warn" />
-                            ) : null}
-                          </div>
-                          {text ? (
-                            <p className="inbox-item-text">
-                              <V06ClampText text={text} limit={260} />
-                            </p>
-                          ) : (
-                            <p className="inbox-item-text v06-muted">（无文字内容）</p>
-                          )}
-                          {href ? (
-                            <a className="inbox-source-link" href={href} target="_blank" rel="noopener noreferrer">
-                              <Icon name="link" size={12} /> {message.source_title || href}
-                            </a>
-                          ) : null}
-                          {(message.attachments ?? []).length > 0 ? (
-                            <div className="inbox-item-files">
-                              {(message.attachments ?? []).map((attachment) => (
-                                <span className="inbox-file-chip" key={attachment.id}>
-                                  <Icon name={attachment.mime?.startsWith('image/') ? 'image' : 'file'} size={12} />
-                                  {attachment.filename}
-                                </span>
-                              ))}
-                            </div>
-                          ) : null}
-                          {item.changes.length > 0 ? (
-                            <div className="chg-list inbox-changes">
-                              {item.changes.map((change) => (
-                                <ChangeCard
-                                  key={change.id}
-                                  change={change}
-                                  notify={notify}
-                                  compact
-                                  onChanged={() => {
-                                    bumpInbox();
-                                    bumpToday();
-                                  }}
-                                />
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="v06-muted inbox-no-suggestion">还没有建议：可能仍在后台整理，稍后会自动刷新。</p>
-                          )}
-                          <div className="inbox-item-actions">
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              disabled={busy}
-                              onClick={() => void handleInboxState(item, 'keep')}
-                            >
-                              <Icon name="note" size={13} />
-                              保留为笔记
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              disabled={busy}
-                              onClick={() => void handleInboxState(item, 'archive')}
-                            >
-                              <Icon name="inbox" size={13} />
-                              归档
-                            </button>
-                            {busy ? <Spinner size={13} /> : null}
-                          </div>
-                        </article>
-                      );
-                    })}
-                    {inbox.length > previewInbox.length ? (
-                      <button type="button" className="btn btn-ghost btn-sm today-inbox-more" onClick={onOpenInbox}>
-                        还有 {inbox.length - previewInbox.length} 条，去收件箱查看
-                        <Icon name="chevron" size={12} />
-                      </button>
-                    ) : null}
-                  </div>
-                )}
-              </div>
+              {briefExpanded ? (
+                <div className="v06-card-body">
+                  {briefError ? (
+                    <V06Notice tone="error" onClose={() => setBriefError(null)}>{briefError}</V06Notice>
+                  ) : null}
+                  {briefMd ? (
+                    <SimpleMarkdown text={briefMd} />
+                  ) : briefText ? (
+                    <p className="today-brief-text">{briefText}</p>
+                  ) : briefLines.length > 0 ? (
+                    <ul className="today-brief-lines">
+                      {briefLines.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  ) : brief ? (
+                    <p className="v06-muted">简报已生成，但没有可展示的正文。</p>
+                  ) : (
+                    <V06Empty compact icon="sparkle" title="今天的简报还没生成" description="点右上角「生成简报」，按今日日程、到期任务与待确认事项汇总。" />
+                  )}
+                </div>
+              ) : (
+                <div className="today-brief-preview">
+                  {briefError ? <span className="is-danger-text">{briefError}</span> : <p>{briefPreview}</p>}
+                </div>
+              )}
             </section>
+
           </>
         )}
       </div>

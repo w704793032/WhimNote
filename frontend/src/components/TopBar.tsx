@@ -25,6 +25,8 @@ interface TopBarProps {
   view?: MainView;
   onNavigate?: (view: MainView) => void;
   onOpenAssistant?: () => void;
+  /** 非记录页的主按钮：回到今日并聚焦随手记输入。 */
+  onQuickCapture?: () => void;
   /** 收件箱待处理数量（显示在「记录」入口的小角标）。 */
   inboxCount?: number;
 }
@@ -40,6 +42,7 @@ export function TopBar({
   view = 'records',
   onNavigate,
   onOpenAssistant,
+  onQuickCapture,
   inboxCount = 0,
 }: TopBarProps) {
   const status = sessionStatusMeta(session?.status);
@@ -95,33 +98,47 @@ export function TopBar({
       ) : null}
 
       <div className="topbar-actions">
-        {hasActive ? (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={onCreate}
-            title={`新建纪要；当前「${activeTitle}」将归档`}
-          >
-            <Icon name="plus" size={15} />
-            新建纪要
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={onStart}
-            title="开始一个新的纪要会话"
-          >
-            <Icon name="plus" size={15} />
-            开始记录
-          </button>
-        )}
+        {view === 'records' ? (
+          <>
+            {hasActive ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onCreate}
+                title={`新建纪要；当前「${activeTitle}」将归档`}
+              >
+                <Icon name="plus" size={15} />
+                新建纪要
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onStart}
+                title="开始一个新的纪要会话"
+              >
+                <Icon name="plus" size={15} />
+                开始记录
+              </button>
+            )}
 
-        <button type="button" className="btn btn-ghost v06-history-btn" onClick={onOpenHistory}>
-          <Icon name="history" size={15} />
-          <span className="v06-btn-label">历史会话</span>
-          {historyCount > 0 && <span className="count-pill">{historyCount}</span>}
-        </button>
+            <button type="button" className="btn btn-ghost v06-history-btn" onClick={onOpenHistory}>
+              <Icon name="history" size={15} />
+              <span className="v06-btn-label">历史会话</span>
+              {historyCount > 0 && <span className="count-pill">{historyCount}</span>}
+            </button>
+          </>
+        ) : onQuickCapture ? (
+          <button
+            type="button"
+            className="btn btn-primary v06-quick-btn"
+            onClick={onQuickCapture}
+            title="回到今日，马上记一句话或交给助理（不用先进纪要）"
+          >
+            <Icon name="plus" size={15} />
+            记一笔
+          </button>
+        ) : null}
 
         <span className="topbar-divider" aria-hidden="true" />
 

@@ -2789,3 +2789,142 @@
     scroll-behavior: auto !important;
   }
 }
+
+
+/* ==========================================================
+   v0.6.1：修按钮对比度 + 空状态专属欢迎页
+   （原 .trip-root button { color: inherit } 优先级高于 .trip-btn-primary，
+     导致主按钮墨绿底上的文字也是深色，几乎看不清。）
+   ========================================================== */
+
+.trip-root .trip-btn {
+  color: var(--text);
+}
+.trip-root .trip-btn-primary,
+.trip-root .trip-btn-primary:hover:not(:disabled),
+.trip-root .trip-btn-primary:focus-visible {
+  color: #fff;
+}
+.trip-root .trip-btn-soft {
+  color: var(--accent-strong);
+}
+.trip-root .trip-btn-ghost {
+  color: var(--text-secondary);
+}
+
+.trip-shell.is-welcome {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1120px;
+  padding-top: 26px;
+}
+.trip-shell.is-welcome .trip-side,
+.trip-shell.is-welcome .trip-chat {
+  display: none;
+}
+.trip-shell.is-welcome .trip-main {
+  min-height: min(600px, calc(100vh - 130px));
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.trip-shell.is-welcome {
+  flex: 0 0 auto;
+}
+.trip-welcome {
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 40px 24px 30px;
+  gap: 10px;
+}
+.trip-welcome-eyebrow {
+  margin-top: 4px;
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+.trip-welcome h1 {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 780;
+  letter-spacing: 0.2px;
+  line-height: 1.3;
+}
+.trip-welcome p {
+  max-width: 620px;
+  margin: 0 0 6px;
+  font-size: 14px;
+  line-height: 1.75;
+}
+.trip-welcome-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 16px;
+}
+.trip-root .trip-welcome-cta {
+  padding: 12px 24px;
+  font-size: 15px;
+  border-radius: 12px;
+  color: #fff;
+}
+.trip-welcome-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.trip-welcome-points {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  max-width: 800px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+.trip-welcome-points li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-muted);
+  color: var(--accent);
+}
+.trip-welcome-points li > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.trip-welcome-points strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+.trip-welcome-points span {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+@media (max-width: 900px) {
+  .trip-shell.is-welcome {
+    padding-top: 8px;
+  }
+  .trip-shell.is-welcome .trip-main {
+    min-height: 0;
+  }
+  .trip-welcome {
+    padding: 30px 16px 28px;
+  }
+  .trip-welcome h1 {
+    font-size: 26px;
+  }
+  .trip-welcome-points {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

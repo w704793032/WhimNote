@@ -236,6 +236,8 @@ export function TaskPanel({ notify, eventState }: { notify: NotifyFn; eventState
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickBusy, setQuickBusy] = useState(false);
 
   const bump = useCallback(() => setNonce((value) => value + 1), []);
   useAutoReload(eventState, bump);
@@ -270,6 +272,31 @@ export function TaskPanel({ notify, eventState }: { notify: NotifyFn; eventState
     setEditing(null);
     setFormError(null);
     setModalOpen(true);
+  };
+
+  // 快速加一条：不进弹窗；按当前分组决定 kind 与截止日（今天=今天 23:59；接下来=明天 23:59）。
+  const handleQuickAdd = async () => {
+    const title = quickTitle.trim();
+    if (!title || quickBusy) return;
+    const endOfDay = (offsetDays: number) => {
+      const value = new Date();
+      value.setHours(23, 59, 0, 0);
+      value.setDate(value.getDate() + offsetDays);
+      return Math.floor(value.getTime() / 1000);
+    };
+    const kind = view === 'promise' ? 'promise' : view === 'waiting' ? 'waiting' : 'task';
+    const due_at = view === 'today' ? endOfDay(0) : view === 'upcoming' ? endOfDay(1) : null;
+    setQuickBusy(true);
+    try {
+      await api.createTask({ title, kind, priority: 1, due_at });
+      setQuickTitle('');
+      notify(`已添加任务：${title}`, 'success');
+      bump();
+    } catch (failure) {
+      notify(errorMessage(failure), 'error');
+    } finally {
+      setQuickBusy(false);
+    }
   };
 
   const openEdit = (task: Task) => {
@@ -368,6 +395,36 @@ export function TaskPanel({ notify, eventState }: { notify: NotifyFn; eventState
         </button>
       </div>
 
+
+      {view !== 'done' ? (
+        <div className="arr-quick-add">
+          <Icon name="plus" size={15} />
+          <input
+            className="arr-quick-input"
+            type="text"
+            value={quickTitle}
+            disabled={quickBusy}
+            aria-label="快速添加任务"
+            placeholder={view === 'waiting' ? '快速记下我在等谁、等什么…' : view === 'promise' ? '快速记下我答应了谁、要做什么…' : '快速加一条任务，回车保存…（不填时间也可以）'}
+            onChange={(event) => setQuickTitle(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void handleQuickAdd();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-primary btn-sm arr-quick-submit"
+            disabled={!quickTitle.trim() || quickBusy}
+            onClick={() => void handleQuickAdd()}
+          >
+            {quickBusy ? <Spinner size={13} /> : null}
+            {quickBusy ? '添加中…' : '添加'}
+          </button>
+        </div>
+      ) : null}
       <p className="v06-hint arr-hint">
         {viewHint[view]} 任务、承诺与等待都来自同一个待办列表，可由助理或收件箱建议创建。
       </p>
@@ -389,7 +446,7 @@ export function TaskPanel({ notify, eventState }: { notify: NotifyFn; eventState
         <V06Empty
           icon="flag"
           title={view === 'done' ? '还没有完成的任务' : '这个分组里还没有任务'}
-          description={view === 'done' ? '完成任务后会出现在这里。' : '点右上角「新建任务」添加，或在「今日」快速记录让助理帮你整理。'}
+          description={view === 'done' ? '完成任务后会出现在这里。' : '在上面的框里直接回车就能添加；需要截止时间、提醒或分类时，再点「新建任务」。'}
           action={
             <button type="button" className="btn btn-soft btn-sm" onClick={openNew}>
               <Icon name="plus" size={13} />

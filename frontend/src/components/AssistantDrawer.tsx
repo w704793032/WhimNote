@@ -52,9 +52,12 @@ interface AssistantDrawerProps {
   onClose: () => void;
   notify: NotifyFn;
   eventState: EventStreamState;
+  /** 从今日主命令框带入的文本：打开时新建对话并预填输入框（不自动发送）。 */
+  initialInput?: string;
+  onInitialInputConsumed?: () => void;
 }
 
-export function AssistantDrawer({ open, onOpen, onClose, notify, eventState }: AssistantDrawerProps) {
+export function AssistantDrawer({ open, onOpen, onClose, notify, eventState, initialInput, onInitialInputConsumed }: AssistantDrawerProps) {
   const [threads, setThreads] = useState<AgentThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [threadsError, setThreadsError] = useState<string | null>(null);
@@ -188,6 +191,15 @@ export function AssistantDrawer({ open, onOpen, onClose, notify, eventState }: A
     window.setTimeout(() => inputRef.current?.focus(), 30);
   };
 
+  // 从今日带入文本：新开一条对话，把文本放进输入框并聚焦；用户确认后再发送。
+  useEffect(() => {
+    if (!open || !initialInput) return;
+    startNew();
+    setInput(initialInput);
+    onInitialInputConsumed?.();
+    window.setTimeout(() => inputRef.current?.focus(), 80);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialInput]);
   // 打开抽屉：刷新线程列表、变更详情，并静默同步当前线程。
   useEffect(() => {
     if (!open) return;

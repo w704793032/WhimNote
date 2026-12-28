@@ -357,6 +357,8 @@ export function Workspace({ config, notify }: WorkspaceProps) {
   const [recordsTab, setRecordsTab] = useState<RecordsTab>('minutes');
   const [arrangementTab, setArrangementTab] = useState<ArrangementTab>('tasks');
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantSeed, setAssistantSeed] = useState('');
+  const [focusCapture, setFocusCapture] = useState(false);
   const [inboxCount, setInboxCount] = useState(0);
   const reminderSeenRef = useRef<Set<string>>(new Set());
 
@@ -383,7 +385,7 @@ export function Workspace({ config, notify }: WorkspaceProps) {
     setView(next);
     if (typeof window !== 'undefined' && window.location.hash !== `#${next}`) {
       try {
-        window.history.replaceState(null, '', `#${next}`);
+        window.history.pushState(null, '', `#${next}`);
       } catch {
         // file:// 或受限环境下忽略 history 错误，仅做内存态切换。
       }
@@ -393,11 +395,25 @@ export function Workspace({ config, notify }: WorkspaceProps) {
     setRecordsTab(tab);
     changeView('records');
   };
+  // 顶部「记一笔」：切到今日并聚焦主命令框。
+  const handleQuickCapture = () => {
+    setFocusCapture(true);
+    changeView('today');
+  };
+  // 今日主命令框的「交给助理」：打开抽屉并带入文本（新对话，不自动发送）。
+  const handleAskAssistant = (text: string) => {
+    setAssistantSeed(text);
+    setAssistantOpen(true);
+  };
 
   useEffect(() => {
     const handleHash = () => setView(readViewFromHash());
     window.addEventListener('hashchange', handleHash);
-    return () => window.removeEventListener('hashchange', handleHash);
+    window.addEventListener('popstate', handleHash);
+    return () => {
+      window.removeEventListener('hashchange', handleHash);
+      window.removeEventListener('popstate', handleHash);
+    };
   }, []);
 
   // Ctrl+K / Cmd+K 开关全局助理；弹窗在最上层时不抢按键。
@@ -1300,6 +1316,7 @@ useEffect(() => {
         view={view}
         onNavigate={changeView}
         onOpenAssistant={() => setAssistantOpen(true)}
+        onQuickCapture={handleQuickCapture}
         inboxCount={inboxCount}
       />
 
@@ -1310,6 +1327,9 @@ useEffect(() => {
           onNavigate={changeView}
           onOpenInbox={() => openRecordsTab('inbox')}
           onInboxCount={setInboxCount}
+          onAskAssistant={handleAskAssistant}
+          focusCapture={focusCapture}
+          onFocusCaptureConsumed={() => setFocusCapture(false)}
         />
       ) : null}
 
@@ -1516,6 +1536,8 @@ useEffect(() => {
         onClose={() => setAssistantOpen(false)}
         notify={notify}
         eventState={eventState}
+        initialInput={assistantSeed}
+        onInitialInputConsumed={() => setAssistantSeed('')}
       />
     </div>
   );

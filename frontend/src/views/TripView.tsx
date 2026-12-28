@@ -1081,9 +1081,11 @@ export function TripView({ notify }: TripViewProps) {
 
   /* ------------------------------ 渲染 ------------------------------ */
 
+  const welcomeMode = trips.length === 0 && !selectedId && !listError;
+
   return (
     <div className="trip-root">
-      <div className="trip-shell">
+      <div className={welcomeMode ? 'trip-shell is-welcome' : 'trip-shell'}>
         <aside className="trip-panel trip-side" aria-label="行程列表">
           <div className="trip-side-head">
             <div>
@@ -1230,19 +1232,48 @@ export function TripView({ notify }: TripViewProps) {
             <div className="trip-main-scroll" ref={mainScrollRef}>
               <div className="trip-welcome">
                 <span className="trip-welcome-icon">
-                  <TripIcon name="compass" size={28} />
+                  <TripIcon name="compass" size={30} />
                 </span>
-                <h1>{listLoading ? '正在加载行程…' : '开始规划一次行程'}</h1>
+                <span className="trip-welcome-eyebrow">TRIP STUDIO</span>
+                <h1>{listLoading ? '正在加载行程…' : '把下一趟旅行交给 WhimNote'}</h1>
                 <p>
                   {listLoading
                     ? '请稍候。'
-                    : '填写目的地、日期和偏好，助理会结合高德地点/路线/天气生成逐日草稿；之后可以在行程页对话调整、撤销/恢复版本、加入日历与导出。'}
+                    : '填入目的地、日期和偏好，行程助理会结合高德的真实地点、路线与天气生成逐日草稿；之后可以一路对话调整、撤销或恢复版本、加入日历、导出。'}
                 </p>
                 {!listLoading && (
-                  <button type="button" className="trip-btn trip-btn-primary" onClick={() => setFormMode('create')}>
-                    <TripIcon name="plus" size={15} />
-                    新建行程
-                  </button>
+                  <>
+                    <div className="trip-welcome-actions">
+                      <button type="button" className="trip-btn trip-btn-primary trip-welcome-cta" onClick={() => setFormMode('create')}>
+                        <TripIcon name="plus" size={16} />
+                        新建行程
+                      </button>
+                      <span className="trip-welcome-hint">也可以对右下角「助理」说：这个周末带爸妈去成都</span>
+                    </div>
+                    <ul className="trip-welcome-points">
+                      <li>
+                        <TripIcon name="map-pin" size={17} />
+                        <div>
+                          <strong>真实地点</strong>
+                          <span>高德搜索景点与餐厅，带地址、坐标和人均参考</span>
+                        </div>
+                      </li>
+                      <li>
+                        <TripIcon name="route" size={17} />
+                        <div>
+                          <strong>每日路线</strong>
+                          <span>按节奏、步行上限与天气排顺序，少走回头路</span>
+                        </div>
+                      </li>
+                      <li>
+                        <TripIcon name="sparkle" size={17} />
+                        <div>
+                          <strong>随时调整</strong>
+                          <span>对话改行程，每次调整存新版本，可撤销、可加入日历</span>
+                        </div>
+                      </li>
+                    </ul>
+                  </>
                 )}
               </div>
             </div>

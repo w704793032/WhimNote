@@ -431,12 +431,13 @@ def _render_raw_messages(raw_messages: list[dict[str, Any]], target_tab_for: Any
                 f'<a class="raw-source-link" href="{_e(source_url)}" target="_blank" rel="noopener noreferrer">{_e(source_label)}</a>'
                 f'<span class="raw-source-url">{_e(source_url)}</span></div>'
             )
+        att_block = f'<div class="raw-attachments">{att_html}</div>' if att_html else ""
         items.append(
             f"<article class=\"raw-item\"{seq_attr}{labels_attr}>"
             "<div class=\"raw-rail\"><span class=\"raw-dot\"></span></div>"
             f"<div class=\"raw-card\"><header class=\"raw-head\"><span class=\"raw-seq\">{_e(seq_label)}</span><time>{_e(when)}</time><span class=\"raw-kind\">{_e(kind_label)}</span></header>"
             f"{label_html}{source_html}{text_html}"
-            f"{f'<div class=\"raw-attachments\">{att_html}</div>' if att_html else ''}"
+            f"{att_block}"
             "</div></article>"
         )
     return "<div class=\"raw-list\">" + "".join(items) + "</div>"

@@ -1,4 +1,6 @@
 import asyncio
+import importlib
+import importlib.util
 import logging
 from contextlib import asynccontextmanager
 
@@ -6,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from . import search_hooks
 from .api import router
 from .config import APP_VERSION, ROOT, get_settings
 from .db import init_db, now
@@ -19,9 +22,19 @@ logger = logging.getLogger("whimnote")
 async def lifespan(app: FastAPI):
     settings = get_settings()
     init_db()
+    search_hooks.rebuild_all()
     recover_jobs()
     stop_event = asyncio.Event()
     worker = asyncio.create_task(worker_loop(stop_event))
+    extra_tasks: list[asyncio.Task] = []
+    # v0.6 提醒调度与同一 worker 共存；模块尚未就绪时跳过（首次启动/旧测试）。
+    if importlib.util.find_spec("app.life.reminders") is not None:
+        try:
+            from .life.reminders import reminder_loop
+        except Exception as exc:  # noqa: BLE001 - 启动日志明确记录，不静默隐藏导入错误
+            logger.warning("reminder_loop 加载失败：%s", exc)
+        else:
+            extra_tasks.append(asyncio.create_task(reminder_loop(stop_event)))
     logger.info(
         "WhimNote 启动完成（免登录本机模式；数据库=%s，LLM=%s，mock=%s）",
         settings.database_path,
@@ -32,10 +45,13 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         stop_event.set()
-        try:
-            await asyncio.wait_for(worker, timeout=5)
-        except asyncio.TimeoutError:
-            worker.cancel()
+        for task in extra_tasks:
+            task.cancel()
+        for task in [worker, *extra_tasks]:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=3)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                task.cancel()
 
 
 settings = get_settings()
@@ -51,6 +67,19 @@ if settings.app_env != "production":
     )
 
 app.include_router(router)
+
+
+def _include_feature_routers(target: FastAPI) -> None:
+    """v0.6 新路由：文件就绪即挂载；只忽略“模块文件尚不存在”，其它导入错误要暴露。"""
+    for module_name in ("api_changes", "api_life", "api_memory", "api_travel", "api_agent", "api_backup"):
+        full_name = f"{__package__}.{module_name}"
+        if importlib.util.find_spec(full_name) is None:
+            continue
+        module = importlib.import_module(full_name)
+        target.include_router(module.router)
+
+
+_include_feature_routers(app)
 
 
 @app.get("/api/health")

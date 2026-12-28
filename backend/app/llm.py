@@ -663,3 +663,396 @@ async def test_connection() -> dict:
     usage = data.get("usage") or {}
     _record_call("settings_test", model, usage, latency, "ok", prompt_version="settings-test", attempts=1)
     return {"ok": True, "model": data.get("model") or model, "latency_ms": latency}
+
+
+
+
+# ===== v0.6 Agent Core：native function calling + JSON action 降级 =====
+# 说明：以上旧逻辑（chat_json / test_connection 等）保持不变；以下为新增能力。
+
+_TOOL_UNSUPPORTED_NEEDLES = ("tool", "function_call", "function calling", "function call", "function-calling", "工具")
+_TOOL_UNSUPPORTED_WORDS = (
+    "not support", "unsupported", "not supported", "does not support", "doesn't support",
+    "not allowed", "unrecognized", "unknown", "invalid", "unexpected", "unavailable", "disabled",
+    "不支持", "不可用", "未开启", "不允许",
+)
+
+
+def _looks_like_tools_unsupported(message: str) -> bool:
+    """网关/模型对 tools/function calling 报 400 类错误时识别为 tools_unsupported，触发 JSON 协议降级。"""
+    low = (message or "").lower()
+    if not any(needle in low for needle in _TOOL_UNSUPPORTED_NEEDLES):
+        return False
+    return any(word in low for word in _TOOL_UNSUPPORTED_WORDS)
+
+
+def _content_to_text(content: Any) -> str:
+    """兼容 content 为字符串 / 多段内容数组（[{'type':'text','text':...}]）。"""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+                elif isinstance(text, dict) and isinstance(text.get("value"), str):
+                    parts.append(text["value"])
+        return "".join(parts)
+    if isinstance(content, dict):
+        return json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
+def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str | None]:
+    """解析 tool_call.function.arguments：合法 JSON 对象 → dict；失败给空 dict 并返回错误说明。"""
+    if raw is None or raw == "":
+        return {}, None
+    if isinstance(raw, dict):
+        return raw, None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}, None
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            return {}, f"arguments 不是合法 JSON（{exc.msg}）"
+        if isinstance(parsed, dict):
+            return parsed, None
+        return {}, "arguments 必须是 JSON 对象"
+    return {}, "arguments 类型异常（应为 JSON 对象字符串）"
+
+
+def _normalize_tool_call(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    fn = raw.get("function") if isinstance(raw.get("function"), dict) else {}
+    name = str(fn.get("name") or raw.get("name") or "").strip()
+    if not name:
+        return None
+    raw_args = fn.get("arguments") if "arguments" in fn else raw.get("arguments")
+    arguments, err = _parse_tool_arguments(raw_args)
+    call: dict[str, Any] = {
+        "id": str(raw.get("id") or f"call_{next_ulid()}"),
+        "name": name,
+        "arguments": arguments,
+    }
+    if err:
+        call["arguments_error"] = err
+        if isinstance(raw_args, str):
+            call["raw_arguments"] = raw_args[:500]
+    return call
+
+
+def _normalize_native_response(data: dict[str, Any], fallback_model: str) -> dict[str, Any]:
+    choices = data.get("choices") or []
+    first = choices[0] if choices and isinstance(choices[0], dict) else {}
+    message = first.get("message") if isinstance(first.get("message"), dict) else {}
+    content = _content_to_text(message.get("content"))
+    tool_calls: list[dict[str, Any]] = []
+    raw_calls = message.get("tool_calls") or []
+    if isinstance(raw_calls, list):
+        for raw_call in raw_calls:
+            normalized = _normalize_tool_call(raw_call)
+            if normalized is not None:
+                tool_calls.append(normalized)
+    if not tool_calls:
+        legacy = message.get("function_call")
+        if isinstance(legacy, dict):
+            normalized = _normalize_tool_call({"id": f"call_{next_ulid()}", "function": legacy})
+            if normalized is not None:
+                tool_calls.append(normalized)
+    finish_reason = first.get("finish_reason") or ("tool_calls" if tool_calls else "stop")
+    return {
+        "content": content,
+        "tool_calls": tool_calls,
+        "finish_reason": str(finish_reason),
+        "usage": data.get("usage") or {},
+        "model": data.get("model") or fallback_model,
+    }
+
+
+async def _post_with_retry(
+    config: Any,
+    body: dict[str, Any],
+    settings: Any,
+    *,
+    task: str,
+    prompt_version: str | None,
+    timeout_seconds: float | None,
+) -> tuple[dict[str, Any], int, float]:
+    """与 chat_json 相同的重试策略；返回 (data, attempts, started_at)。"""
+    model = str(body.get("model") or "")
+    max_attempts = 1 + max(0, int(settings.llm_max_retries))
+    base_delay = max(0.05, float(settings.llm_retry_base_seconds))
+    cap = max(base_delay, 8.0)
+    timeout = float(timeout_seconds or settings.llm_timeout_seconds)
+    for attempt in range(1, max_attempts + 1):
+        started = time.time()
+        try:
+            data = await _post_chat(config, body, timeout_seconds=timeout)
+            return data, attempt, started
+        except Exception as exc:  # noqa: BLE001 - 统一分类后决定是否重试
+            err = _classify_exception(exc)
+            if err.error_type in ("bad_request", "provider_error", "http_error") and _looks_like_tools_unsupported(str(err)):
+                err = LLMError(str(err), error_type="tools_unsupported", status_code=err.status_code, retryable=False, attempts=attempt)
+            err.attempts = attempt
+            latency = int((time.time() - started) * 1000)
+            if err.retryable and attempt < max_attempts:
+                wait = random.uniform(0, min(cap, base_delay * (2 ** (attempt - 1))))
+                await asyncio.sleep(wait)
+                continue
+            _record_call(
+                task, model, {}, latency, "error", str(err),
+                error_type=err.error_type, prompt_version=prompt_version, attempts=attempt,
+            )
+            raise err from exc
+    raise LLMError("LLM 调用失败：未获得响应", error_type="unknown")  # pragma: no cover
+
+
+def _json_protocol_messages(messages: list[Any], tools: list[Any]) -> list[dict[str, Any]]:
+    """把 native 风格的 messages 压平成普通 chat 能理解的格式，并追加 JSON action 协议说明。"""
+    flattened: list[dict[str, Any]] = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "user")
+        content = _content_to_text(msg.get("content"))
+        if role == "assistant":
+            calls = msg.get("tool_calls") or []
+            if isinstance(calls, list) and calls:
+                parts: list[str] = []
+                if content.strip():
+                    parts.append(content.strip())
+                for call in calls:
+                    if not isinstance(call, dict):
+                        continue
+                    fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                    args_raw = fn.get("arguments") if "arguments" in fn else call.get("arguments")
+                    args_obj, _ = _parse_tool_arguments(args_raw)
+                    parts.append(json.dumps({"action": "tool", "name": fn.get("name") or call.get("name") or "", "arguments": args_obj}, ensure_ascii=False))
+                flattened.append({"role": "assistant", "content": "\n".join(parts)})
+            else:
+                flattened.append({"role": "assistant", "content": content})
+        elif role == "tool":
+            label = str(msg.get("name") or "")
+            flattened.append({"role": "user", "content": f"【工具结果{f'（{label}）' if label else ''}】\n{content}"})
+        elif role == "system":
+            flattened.append({"role": "system", "content": content})
+        else:
+            flattened.append({"role": "user", "content": content})
+    protocol_lines = [
+        "【工具调用协议（必须遵守）】",
+        "当前网关不支持原生 function calling。你只能输出一个 JSON 对象（不要 Markdown 代码块，不要输出多余文字），二选一：",
+        '1) 调用工具：{"action":"tool","name":"<工具名>","arguments":{...}}',
+        '2) 给出最终答复：{"action":"final","reply":"<给用户的 Markdown 文本>"}',
+        "可用工具：",
+    ]
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        fn = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        params = fn.get("parameters") or {}
+        try:
+            params_text = json.dumps(params, ensure_ascii=False, separators=(",", ":"))
+        except Exception:  # noqa: BLE001
+            params_text = "{}"
+        protocol_lines.append(f"- {name}：{str(fn.get('description') or '').strip()}；参数 Schema：{params_text[:1500]}")
+    protocol_lines.append("每次只输出一个 JSON 对象；需要多个工具时，一次调用一个，收到工具结果后再决定下一步。arguments 必须是 JSON 对象。")
+    protocol = "\n".join(protocol_lines)
+    if flattened and flattened[0].get("role") == "system":
+        flattened[0] = {"role": "system", "content": str(flattened[0].get("content") or "") + "\n\n" + protocol}
+    else:
+        flattened.insert(0, {"role": "system", "content": protocol})
+    return flattened
+
+
+def _parse_json_action_reply(content: str) -> dict[str, Any] | None:
+    text = (content or "").strip()
+    if not text:
+        return None
+    cleaned = text
+    fence = re.search(r"```(?:json)?\s*(.*?)```", cleaned, re.S)
+    if fence:
+        cleaned = fence.group(1).strip()
+    if not cleaned.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(cleaned)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _parse_json_action_response(content: str) -> dict[str, Any]:
+    """JSON action 协议 → 与 native 相同的标准化输出。无法识别为 JSON 时按最终文本处理。"""
+    obj = _parse_json_action_reply(content)
+    tool_calls: list[dict[str, Any]] = []
+    reply_text = (content or "").strip()
+    finish_reason = "stop"
+    if isinstance(obj, dict):
+        action = str(obj.get("action") or obj.get("type") or "").strip().lower()
+        if action in ("tool", "tool_call", "call", "function"):
+            fn = obj.get("function") if isinstance(obj.get("function"), dict) else {}
+            name = str(obj.get("name") or obj.get("tool") or fn.get("name") or "").strip()
+            raw_args = obj.get("arguments", obj.get("args", fn.get("arguments", {})))
+            arguments, err = _parse_tool_arguments(raw_args)
+            if name:
+                call: dict[str, Any] = {"id": f"call_{next_ulid()}", "name": name, "arguments": arguments}
+                if err:
+                    call["arguments_error"] = err
+                    if isinstance(raw_args, str):
+                        call["raw_arguments"] = raw_args[:500]
+                tool_calls = [call]
+                reply_text = str(obj.get("content") or obj.get("message") or "")
+                finish_reason = "tool_calls"
+        elif action in ("final", "reply", "answer", "finish", "text"):
+            value = obj.get("reply", obj.get("content", obj.get("answer", obj.get("text", ""))))
+            reply_text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            finish_reason = "stop"
+        elif isinstance(obj.get("reply"), str) and not action:
+            reply_text = obj["reply"]
+            finish_reason = "stop"
+    return {"content": reply_text, "tool_calls": tool_calls, "finish_reason": finish_reason}
+
+
+async def _chat_tools_json_protocol(
+    messages: list[Any],
+    tools: list[Any],
+    settings: Any,
+    config: Any,
+    *,
+    task: str,
+    prompt_version: str | None,
+    tier: str,
+    max_tokens: int | None,
+    timeout_seconds: float | None,
+    temperature: float = 0.3,
+) -> dict[str, Any]:
+    model = model_for(tier)
+    limit = max_tokens or settings.llm_max_tokens
+    body = {
+        "model": model,
+        "messages": _json_protocol_messages(messages, tools),
+        "temperature": temperature,
+        "max_tokens": limit,
+    }
+    data, attempts, started = await _post_with_retry(
+        config, body, settings, task=task, prompt_version=prompt_version, timeout_seconds=timeout_seconds,
+    )
+    latency = int((time.time() - started) * 1000)
+    usage = data.get("usage") or {}
+    choices = data.get("choices") or []
+    message = (choices[0].get("message") if choices and isinstance(choices[0], dict) else None) or {}
+    content = _content_to_text(message.get("content"))
+    if not content.strip():
+        _record_call(task, model_for(tier), usage, latency, "error", "empty content", error_type="empty", prompt_version=prompt_version, attempts=attempts)
+        raise LLMError("模型返回空内容（若为推理模型，请调大 LLM_MAX_TOKENS）", error_type="empty", attempts=attempts)
+    parsed = _parse_json_action_response(content)
+    out = {
+        "content": parsed["content"],
+        "tool_calls": parsed["tool_calls"],
+        "finish_reason": parsed["finish_reason"],
+        "usage": usage,
+        "model": data.get("model") or model,
+    }
+    _record_call(task, model, usage, latency, "ok", prompt_version=prompt_version, attempts=attempts)
+    return out
+
+
+def _mock_chat_tools(messages: list[Any], tools: list[Any]) -> dict[str, Any]:
+    """LLM_MOCK=1 的确定性离线响应：不访问网络、不产生工具调用。"""
+    last_user = ""
+    for msg in reversed(messages or []):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            last_user = _content_to_text(msg.get("content")).strip()
+            break
+    preview = re.sub(r"\s+", " ", last_user)[:60]
+    content = "（测试模式）离线 Mock 未调用真实模型。" + (f"已收到：{preview}" if preview else "请配置真实模型后再试。")
+    return {
+        "content": content,
+        "tool_calls": [],
+        "finish_reason": "stop",
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+        "model": "mock",
+    }
+
+
+async def chat_tools(
+    messages: list[Any],
+    tools: list[Any] | None = None,
+    *,
+    task: str = "agent_turn",
+    prompt_version: str | None = None,
+    tier: str = "strong",
+    max_tokens: int | None = None,
+    timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """OpenAI 兼容工具调用：返回 {content, tool_calls:[{id,name,arguments}], finish_reason, usage, model}。
+
+    - 复用 _post_chat / 错误分类 / 重试 / llm_call 记录（task / prompt_version / attempts）；
+    - 仅重试 retryable 错误；400 且与 tools/function calling 有关 → LLMError(error_type='tools_unsupported') 不重试；
+    - LLM_TOOL_PROTOCOL=auto（默认）先 native，遇 tools_unsupported 自动切 JSON action 协议重试一次；
+      native 强制；json 直接用无 tools 的 JSON action 协议；
+    - LLM_MOCK=1 返回确定性 mock（不访问网络）。
+    """
+    settings = get_settings()
+    config = get_llm_config()
+    if config.mock:
+        return _mock_chat_tools(messages, list(tools or []))
+    if not config.configured:
+        raise LLMError(
+            "LLM 未配置：请在前端「设置 → 大模型」中填写 Base URL / API Key / 模型",
+            error_type="config",
+            retryable=False,
+        )
+    tool_list: list[Any] = []
+    for tool in tools or []:
+        if isinstance(tool, dict):
+            if tool.get("type") == "function" and isinstance(tool.get("function"), dict):
+                tool_list.append(tool)
+            elif tool.get("name"):
+                tool_list.append({"type": "function", "function": {"name": tool.get("name"), "description": tool.get("description", ""), "parameters": tool.get("parameters") or {"type": "object", "properties": {}}}})
+    protocol = str(getattr(settings, "llm_tool_protocol", "auto") or "auto").strip().lower()
+    if protocol not in ("auto", "native", "json"):
+        protocol = "auto"
+    if protocol == "json" and tool_list:
+        return await _chat_tools_json_protocol(
+            messages, tool_list, settings, config, task=task, prompt_version=prompt_version,
+            tier=tier, max_tokens=max_tokens, timeout_seconds=timeout_seconds,
+        )
+    model = model_for(tier)
+    limit = max_tokens or settings.llm_max_tokens
+    body: dict[str, Any] = {"model": model, "messages": messages, "temperature": 0.3, "max_tokens": limit}
+    if tool_list:
+        body["tools"] = tool_list
+        body["tool_choice"] = "auto"
+    try:
+        data, attempts, started = await _post_with_retry(
+            config, body, settings, task=task, prompt_version=prompt_version, timeout_seconds=timeout_seconds,
+        )
+    except LLMError as exc:
+        if exc.error_type == "tools_unsupported" and protocol == "auto" and tool_list:
+            # 协议降级：无 tools 的 JSON action 协议（同一个 tool registry）。
+            return await _chat_tools_json_protocol(
+                messages, tool_list, settings, config, task=task, prompt_version=prompt_version,
+                tier=tier, max_tokens=max_tokens, timeout_seconds=timeout_seconds,
+            )
+        raise
+    latency = int((time.time() - started) * 1000)
+    usage = data.get("usage") or {}
+    result = _normalize_native_response(data, model)
+    if not result["content"].strip() and not result["tool_calls"]:
+        _record_call(task, model, usage, latency, "error", "empty content", error_type="empty", prompt_version=prompt_version, attempts=attempts)
+        raise LLMError("模型返回空内容（若为推理模型，请调大 LLM_MAX_TOKENS）", error_type="empty", attempts=attempts)
+    _record_call(task, model, usage, latency, "ok", prompt_version=prompt_version, attempts=attempts)
+    return result

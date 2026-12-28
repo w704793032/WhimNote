@@ -2,7 +2,34 @@
 
 脚本：`scripts/whimnote.py`（Python 3.10+，仅标准库）。所有命令输出 JSON 到 stdout；失败时也输出 `{"ok": false, "error": {...}}`，并用非零退出码。
 
-技能版本 **0.3.0**（对应 WhimNote 0.5.1+；**0.5.1 起后端免访问口令**，脚本无需 token 即可调用；0.5.0 及更早后端仍兼容原有命令但需要口令，新命令会明确提示升级）。MCP stdio 服务：`scripts/mcp_server.py`（见 `references/mcp.md`）。
+技能版本 **0.4.0**（对应 WhimNote 0.6.0+；**0.5.1 起后端免访问口令**，脚本无需 token 即可调用；0.5.0 及更早后端仍兼容原有命令但需要口令，新命令会明确提示升级）。MCP stdio 服务：`scripts/mcp_server.py`（见 `references/mcp.md`）。
+
+## v0.4.0 个人助理命令
+
+```text
+whimnote.py today [--date YYYY-MM-DD]
+whimnote.py inbox list [--state new|kept|archived] [--limit N]
+whimnote.py inbox add --text TEXT
+whimnote.py inbox keep|archive --message-id ID
+whimnote.py tasks list [--view all|today|upcoming|promise|waiting|done]
+whimnote.py tasks create --title T [--kind task|promise|waiting] [--due-at ISO|EPOCH] [--remind-at ISO|EPOCH] [--counterparty C] [--detail D]
+whimnote.py tasks complete --task-id ID
+whimnote.py reminders list [--status scheduled|done|dismissed]
+whimnote.py reminders create --text T --remind-at ISO|EPOCH [--recurrence RULE]
+whimnote.py reminders snooze --reminder-id ID [--minutes 10] | done --reminder-id ID | dismiss --reminder-id ID
+whimnote.py calendar list [--from EPOCH] [--to EPOCH]
+whimnote.py calendar create --title T --start-at ISO|EPOCH --end-at ISO|EPOCH [--location L] [--notes N]
+whimnote.py recall QUERY [--types message,summary,memory,agent,trip]
+whimnote.py memory list [--status active|superseded|deleted] [--subject S] [--q Q]
+whimnote.py memory remember --content C [--kind fact|preference] [--subject S] [--source-message-id ID]
+whimnote.py memory forget --memory-id ID
+whimnote.py changes list [--status STATUS] [--origin ORIGIN] [--limit N]
+whimnote.py changes confirm|reject|undo --change-id ID
+whimnote.py agent TEXT [--thread-id ID]
+whimnote.py trips list | create [--brief JSON] [--destination D] [--start-date YYYY-MM-DD] [--days N] [--departure-city C] | get --trip-id ID | chat --trip-id ID --message M | apply-to-calendar --trip-id ID | undo --trip-id ID
+```
+
+写入安全：助理/收件箱/行程写入均经 `change_set`。`pending` 变更必须先让用户确认再调用 `changes confirm`；`applied` 变更可用 `changes undo` 撤销。
 
 ## 环境与路径
 

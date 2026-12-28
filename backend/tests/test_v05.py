@@ -47,7 +47,7 @@ def test_config_v05_and_summary_preference(client, auth):
     from app import prompts
 
     config = client.get("/api/config", headers=auth).json()
-    assert config["version"] == "0.5.1"
+    assert config["version"] == "0.6.0"
     assert config["llm"]["context_window"] == 64000
     assert config["capabilities"]["url_import"] is True
     assert config["capabilities"]["labels"] is True
@@ -89,7 +89,7 @@ def test_diagnostics_contract_and_privacy(client, auth):
     response = client.get("/api/diagnostics", headers=auth)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["version"] == "0.5.1"
+    assert body["version"] == "0.6.0"
     assert isinstance(body["checks"], list) and body["checks"]
     names = {item["name"] for item in body["checks"]}
     assert {"llm_configured", "data_dirs_writable", "no_dead_jobs", "llm_recent_errors"} <= names

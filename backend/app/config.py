@@ -8,7 +8,7 @@ from pydantic import BaseModel
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
 
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.6.0"
 
 # 自动总结间隔的可选值（秒）；0 表示不自动总结。
 AUTO_SUMMARY_OPTIONS: tuple[int, ...] = (0, 30, 60, 120, 600)
@@ -90,6 +90,40 @@ class Settings(BaseModel):
     document_extract_max_chars: int = int(os.getenv("DOCUMENT_EXTRACT_MAX_CHARS", "50000"))
     import_max_mb: float = float(os.getenv("IMPORT_MAX_MB", "200"))
     sse_replay_size: int = int(os.getenv("SSE_REPLAY_SIZE", "500"))
+
+    # v0.6 个人助理 / Agent Core / travel / 提醒与简报。
+    timezone: str = os.getenv("TIMEZONE", "Asia/Shanghai").strip() or "Asia/Shanghai"
+    agent_max_turns: int = max(1, min(int(os.getenv("AGENT_MAX_TURNS", "6")), 12))
+    agent_context_messages: int = max(6, int(os.getenv("AGENT_CONTEXT_MESSAGES", "24")))
+    agent_history_chars: int = max(2000, int(os.getenv("AGENT_HISTORY_CHARS", "24000")))
+    llm_tool_protocol: str = os.getenv("LLM_TOOL_PROTOCOL", "auto").strip().lower() or "auto"
+    reminder_poll_seconds: float = float(os.getenv("REMINDER_POLL_SECONDS", "5"))
+    brief_time: str = os.getenv("BRIEF_TIME", "08:00").strip() or "08:00"
+    inbox_extract_enabled: bool = _bool(os.getenv("INBOX_EXTRACT_ENABLED", "1"))
+
+    # 高德（travel 能力包）；可空：空则只做确定性规划/估算。
+    amap_web_service_key: str = os.getenv("AMAP_WEB_SERVICE_KEY", "").strip()
+    amap_api_base: str = os.getenv("AMAP_API_BASE", "https://restapi.amap.com").strip().rstrip("/")
+    amap_js_key: str = os.getenv("AMAP_JS_KEY", "").strip()
+    amap_timeout_seconds: float = float(os.getenv("AMAP_TIMEOUT_SECONDS", "12"))
+
+    # 可选：SMTP 邮件提醒（只发给用户配置的收件人）。
+    smtp_host: str = os.getenv("SMTP_HOST", "").strip()
+    smtp_port: int = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user: str = os.getenv("SMTP_USER", "").strip()
+    smtp_password: str = os.getenv("SMTP_PASSWORD", "").strip()
+    smtp_from: str = os.getenv("SMTP_FROM", "").strip()
+    smtp_to: str = os.getenv("SMTP_TO", "").strip()
+    smtp_tls: bool = _bool(os.getenv("SMTP_TLS", "1"))
+    smtp_timeout_seconds: float = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
+
+    @property
+    def amap_configured(self) -> bool:
+        return bool(self.amap_web_service_key)
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host and self.smtp_from and self.smtp_to)
 
     @property
     def llm_configured(self) -> bool:

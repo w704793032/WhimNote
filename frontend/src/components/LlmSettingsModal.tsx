@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
 import type {
+  AppConfig,
   DiagnosticCheck,
   Diagnostics,
   LlmSettings,
@@ -16,6 +17,8 @@ interface LlmSettingsModalProps {
   notify: NotifyFn;
   onClose: () => void;
   onSaved: (settings: LlmSettings) => void;
+  /** v0.6：用于展示助理能力（tasks/amap/smtp/tool_calling 等）与配置概要。 */
+  config?: AppConfig | null;
 }
 
 const FALLBACK_SETTINGS: LlmSettings = {
@@ -56,7 +59,7 @@ function diagnosticTone(check: DiagnosticCheck): DiagnosticTone {
   return 'error';
 }
 
-export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettingsModalProps) {
+export function LlmSettingsModal({ open, notify, onClose, onSaved, config }: LlmSettingsModalProps) {
   const [reloadNonce, setReloadNonce] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -215,6 +218,20 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
     diagnostics && Array.isArray(diagnostics.checks) ? diagnostics.checks.filter(Boolean) : [];
   const diagnosticIssues = diagnosticChecks.filter((check) => !check.ok).length;
   const diagnosticsOk = Boolean(diagnostics?.ok) && diagnosticIssues === 0;
+  const caps = config?.capabilities ?? null;
+  const capabilityItems: { label: string; ok: boolean; onText: string; offText: string }[] = [
+    { label: '助理核心', ok: Boolean(caps?.agent_core), onText: '可用', offText: '未启用' },
+    { label: '任务与承诺', ok: Boolean(caps?.tasks), onText: '可用', offText: '未启用' },
+    { label: '提醒', ok: Boolean(caps?.reminders), onText: '可用', offText: '未启用' },
+    { label: '日程', ok: Boolean(caps?.calendar), onText: '可用', offText: '未启用' },
+    { label: '长期记忆', ok: Boolean(caps?.memory), onText: '可用', offText: '未启用' },
+    { label: '带引用回忆', ok: Boolean(caps?.recall), onText: '可用', offText: '未启用' },
+    { label: '行程', ok: Boolean(caps?.trips), onText: '可用', offText: '未启用' },
+    { label: '简报与回顾', ok: Boolean(caps?.briefing), onText: '可用', offText: '未启用' },
+    { label: '工具调用', ok: Boolean(caps?.tool_calling), onText: '已启用', offText: '未启用（将降级）' },
+    { label: '高德地图 Amap', ok: Boolean(caps?.amap), onText: '已配置', offText: '未配置（行程用估算降级）' },
+    { label: '提醒邮件 SMTP', ok: Boolean(caps?.smtp), onText: '已配置', offText: '未配置（仅站内提醒）' },
+  ];
 
   return (
     <Modal
@@ -475,6 +492,35 @@ export function LlmSettingsModal({ open, notify, onClose, onSaved }: LlmSettings
           <p className="settings-footnote">
             「测试连接」使用已保存的配置；至少 {settings.min_summary_records || 3} 条记录后才能生成总结。
           </p>
+
+          {config ? (
+            <section className="v06-cap-panel" aria-label="助理能力与配置">
+              <div className="v06-cap-head">
+                <span className="diagnostics-title">
+                  <Icon name="sparkle" size={14} />
+                  助理能力与配置
+                </span>
+                <span className="v06-hint">仅显示是否可用，不回传密钥</span>
+              </div>
+              <div className="v06-cap-grid">
+                {capabilityItems.map((item) => (
+                  <span
+                    key={item.label}
+                    className={item.ok ? 'v06-cap-item is-on' : 'v06-cap-item is-off'}
+                    title={item.ok ? item.onText : item.offText}
+                  >
+                    <span className="v06-cap-dot" aria-hidden="true" />
+                    <span className="v06-cap-label">{item.label}</span>
+                    <span className="v06-cap-state">{item.ok ? item.onText : item.offText}</span>
+                  </span>
+                ))}
+              </div>
+              <p className="v06-hint v06-cap-note">
+                Amap / SMTP 密钥只在服务端 .env 配置；此处只读展示。当前时区{' '}
+                {config.assistant?.timezone || '本地'} · 简报时间 {config.assistant?.brief_time || '08:00'}。
+              </p>
+            </section>
+          ) : null}
 
           {(diagnosticsLoading || diagnostics) && (
             <section className="diagnostics-panel" aria-label="系统诊断">

@@ -250,6 +250,11 @@ def _publish_job_success(job: dict[str, Any]) -> None:
                 "segments": meta.get("segments") if isinstance(meta, dict) else None,
             },
         )
+        try:
+            from .memory.index import index_summary as _index_summary
+            _index_summary(session_id)
+        except Exception:
+            pass
     elif job["type"] == "analyze_image":
         attachment_id = payload.get("attachment_id")
         if not attachment_id:
@@ -312,6 +317,15 @@ def _fail_job(job: dict[str, Any], error: Exception | str) -> None:
                 },
             )
         else:
+            if job["type"] == "trip_plan":
+                events.publish(
+                    "trip_plan_failed",
+                    data={"trip_id": payload.get("trip_id"), "job_id": job["id"], "error_type": error_type, "error": detail},
+                )
+            elif job["type"] == "briefing":
+                events.publish("briefing_failed", data={"job_id": job["id"], "error_type": error_type, "message": detail})
+            elif job["type"] == "inbox_extract":
+                events.publish("inbox_extract_failed", data={"job_id": job["id"], "message_id": payload.get("message_id"), "error_type": error_type, "message": detail})
             events.publish(
                 "job_failed",
                 session_id=session_id,
@@ -345,6 +359,21 @@ def _fail_job(job: dict[str, Any], error: Exception | str) -> None:
 
 async def _handle_job(job: dict[str, Any]) -> None:
     payload = _json_loads(job["payload_json"])
+    if job["type"] == "inbox_extract":
+        from .agent import inbox as agent_inbox
+        await agent_inbox.handle_inbox_extract_job(payload)
+        return
+    if job["type"] == "trip_plan":
+        trip_id = payload.get("trip_id")
+        if not trip_id:
+            raise ValueError("trip_plan 缺少 trip_id")
+        from .travel import service as travel_service
+        await travel_service.run_trip_plan(trip_id)
+        return
+    if job["type"] == "briefing":
+        from .life import briefings as life_briefings
+        await life_briefings.handle_briefing_job(payload)
+        return
     if job["type"] == "analyze_image":
         attachment_id = payload.get("attachment_id")
         if not attachment_id:

@@ -1,10 +1,10 @@
 # WhimNote
 
-单人使用的「随手记录 → 自动总结 → 长期可检索记忆」本机 Web 服务。
+单人使用的本机优先个人助理：**随手说 → 收件箱 / 纪要 → 任务·承诺·提醒·日程 → 记忆与回忆 → 行程规划 → 今日与回顾**。
 
-当前进度：**M0 基座 + M1 纪要闭环 + 面向长期记忆的 v0.5 增强** 已可运行；长期原子记忆、日摘要、检索问答仍属 M2/M3。
+当前进度：**v0.6.0（2026-12-28）一步到位上线**——唯一 Agent Core + life / memory / travel / inbox 能力域 + 统一变更集；原 v0.5 纪要、图片与导出全部保留。
 
-> 本机正在运行：<http://127.0.0.1:8000>（**v0.5.1 起免登录**，直接打开即进入工作台；服务仅监听 127.0.0.1，请勿直接暴露公网）。
+> 本机正在运行：<http://127.0.0.1:8000>（**v0.6.0 免登录**，直接打开即进入「今日」；服务仅监听 127.0.0.1，请勿直接暴露公网）。
 
 ## 界面预览
 
@@ -42,7 +42,48 @@
 |------|
 | ![正在总结状态](docs/assets/ui-summary-running.png) |
 
-## 已实现（v0.5）
+## v0.6 个人助理（一步到位）
+
+> 设计：[个人助理系统设计与实施规划](docs/v06-个人助理系统设计.md) · [v0.6 实施契约](docs/v06-实施契约.md) · [v0.6 实现说明与验证记录](docs/v06-实现说明.md)。
+
+v0.6 不是多个版本的拼盘：**一个 WhimNote、一个 FastAPI 进程、一个 SQLite、一个前端 SPA、一条 SSE 流、一个 LLM 客户端、一个 MCP 服务**。旧纪要作为其中一种「记录」模板被保留并接入事务闭环。
+
+### 一个主核心，四个能力域
+
+- **Agent Core（唯一控制面）**：`backend/app/agent/` 的 runtime 是唯一 tool loop（最多 6 轮，按预算停止），负责路由、跨域计划与工具调度；`life / memory / travel / inbox` 都只是它调用的能力域，没有第二个独立 Agent。Travel 从 StayOrRun 吸收为 `travel` 能力包（scope=trip），与主助手共用 LLM 客户端、SSE 与工具协议。
+- **统一变更集 `change_set`**：任务、提醒、日程、记忆的创建/修改/删除都经它落地；单条低风险创建直接 applied（可撤销），批量、改删已有、行程→日历则为 pending，必须用户确认才写入；`POST /api/changes/{id}/confirm|reject|undo`。
+- **life**：任务 / 承诺 / 等待（`kind=task|promise|waiting`）、提醒（本机轮询 + SSE 到点事件，支持简单递推）、本地日程与 ICS、今日页与每日/每周简报。
+- **memory**：长期记忆（事实/偏好/可纠正/软删除）+ 统一检索（SQLite FTS5 trigram + 问句 n-gram 放宽 + 引文校验）。`/api/recall` 返回带 [n] 来源引用的回答；无证据明确说找不到。
+- **travel（吸收 StayOrRun）**：行程 brief → 高德候选地点/路线/天气 → 确定性规划器 + 旅行 Agent → 逐日草稿；版本历史、撤销/恢复、规则快路径对话调整（如「第二天太满」「换成人民公园」「步行不超过 4 公里」）、复杂调整走同一个 Agent Core；行程→日历、Markdown/HTML/ICS 导出。
+- **inbox**：随手记先收原文，后台提炼任务、提醒、日程、记忆建议 → `change_set` 待确认；接受/忽略/撤销在今日与记录页完成。
+- **备份 v2**：`GET /api/backup/export` / `POST /api/backup/import` 覆盖新域表与独立收件箱消息；旧会话仍用 JSONL v1。
+- **技能 v0.4.0**：`whimnote-minutes` 新增今日/收件箱/任务/提醒/日程/回忆/记忆/变更确认/助理/行程 CLI，MCP 从 17 扩到 37 个工具；原监听协议不变。
+
+### 界面预览（v0.6）
+
+| 今日（首页：到点提醒、简报、待确认、快速记录） | 行程工作室（Studio：brief、逐日安排、路线、候选池、调整对话） |
+|------|------|
+| ![今日](docs/assets/v06-today.png) | ![行程工作室](docs/assets/v06-trip.png) |
+
+| 全局助理抽屉（SSE 实时进度、建议、变更卡片） | 回忆（带引用回答，无证据就明说没找到） |
+|------|------|
+| ![助理](docs/assets/v06-assistant.png) | ![回忆](docs/assets/v06-recall.png) |
+
+### 端到端闭环（真实 LLM + 高德实测）
+
+1. **随手说** → 助理（或收件箱）理解并写入：任务/提醒/日程/记忆；修改已有事项与批量操作先给待确认卡片。实测「明天下午三点提醒我给房东转房租」→ 提醒；「把给老王报价的任务改到后天下午五点」→ pending，确认后才落库；收件箱一次产出「提醒」+「长期记忆」两条建议。
+2. **今日** 聚合今天日程、到期/逾期任务、我在等、待确认、今日提醒与简报，并可快速收件。
+3. **回忆** 自然问句「我妈对什么过敏？」→ 命中原文并给 `[1]` 引用；找不到时明确说没有找到。
+4. **行程** 实测「12月31日到1月2日去成都，西安出发，带爸妈，预算4000，少走路，不太能吃辣，住春熙路附近」→ 助理建行程 → 后台高德搜索与规划 → 3 天 12 项安排；「第二天下午换成人民公园，并把步行上限设为4公里」走规则快路径，秒级生成新版本；加日历产生 pending 变更，确认写 8 个日程；ICS 导出通过。
+5. **纪要→行动**：记录页的总结「待办」可点「+ 加入任务」：负责人是我/未指定 → 任务；负责人是别人 → 我在等；保留来源，一次点击生成可撤销的变更集。
+
+### v0.6 快速开始
+
+- 打开首页就是「今日」；顶部五个入口：今日 / 安排 / 行程 / 记录 / 回忆；右上角「助理」随时打开全局对话（Ctrl+K）。
+- 原有纪要操作都在「记录 → 纪要工作台」：开始记录、图片、链接、标注、总结、AI 排版、HTML 导出、JSONL 备份与原监听技能全部照旧。
+- 可选配置：`AMAP_WEB_SERVICE_KEY` / `AMAP_JS_KEY`（高德，用于行程地点/路线/天气/地图）；`SMTP_*`（仅发给自配收件人）；`TIMEZONE`（默认 `Asia/Shanghai`）；`AGENT_MAX_TURNS`、`LLM_TOOL_PROTOCOL=auto|native|json`、`INBOX_EXTRACT_ENABLED`、`REMINDER_POLL_SECONDS`、`BRIEF_TIME`。不配高德也能规划，路线为估算并标「天气待确认」。
+
+## v0.5 基线能力（全部保留）
 
 > **v0.5.1（2026-12-26）：访问口令已移除。** 打开页面直接进入工作台，不需要登录；API 也不再要求 `Authorization`。服务默认只监听 `127.0.0.1`，任何能访问该端口的人/进程都可读写数据——请勿把 8000 直接暴露到公网；远程使用请走 SSH 隧道或自行在反向代理层加鉴权。
 
@@ -112,7 +153,8 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r backend\requirements.txt
 Copy-Item .env.example .env
-# 编辑 .env：填 LLM_BASE_URL、LLM_API_KEY、模型名（v0.5.1 起无需访问口令）
+# 编辑 .env：填 LLM_BASE_URL、LLM_API_KEY、模型名（v0.6.0 免访问口令）
+# v0.6 可选：AMAP_WEB_SERVICE_KEY / AMAP_JS_KEY（高德行程）；SMTP_*（邮件提醒，仅自配收件人）
 ```
 
 ### 2. 启动后端
@@ -145,6 +187,18 @@ npm run build
 
 ## 使用说明
 
+### v0.6 五个入口 + 全局助理
+
+| 入口 | 能做什么 |
+|---|---|
+| 今日 | 到点提醒（含稍后/完成）、今日简报、今日日程/到期/逾期/我在等/待确认、快速记到收件箱与收件箱建议 |
+| 安排 | 任务 / 日程 / 提醒 三个子页；任务含 今天、接下来、我答应、我在等、已完成；新建/编辑/完成/删除 |
+| 行程 | 行程工作室：brief → 规划进度 → 逐日安排/路线/候选池/版本历史/对话调整/加入日历/导出 |
+| 记录 | 收件箱 + 原纪要工作台（v0.5 纪要能力全部保留）；总结「待办」可一键加入任务 |
+| 回忆 | 带引用检索、长期记忆管理、每日/每周回顾；回答有 [n] 来源与原文引用 |
+| 助理（Ctrl+K） | 任何页可开：跨域对话、读写任务/提醒/日程/记忆/行程，写操作返回变更卡片 |
+
+### 纪要工作台（原 v0.5 流程）
 1. 打开页面（v0.5.1 起免登录，直接进入工作台）；
 2. 点右上角「开始记录」，输入标题；可选填写「背景 / 主题」来引导总结；之后发的文字/图片/文件都会进入这场纪要；
 3. 发图片：点「选择文件」或直接在输入框 Ctrl+V 粘贴截图（会显示缩略图，点击可放大）；发送前可在文件条上选择用途：「自动判断 / 内容来源 / 纪要插图」；发送后在时间线以图片卡片显示，点击可放大预览，插图分析完成后卡片上会显示自动图注；
@@ -163,7 +217,7 @@ npm run build
 
 ## Agent Skill（`whimnote-minutes`）
 
-「记录 → 总结 → 导出」已整理成一个 **Agent 可调用技能（v0.3.0）**，供 DSH（DeepSeek Harness）等 Agent 通过 `skill` 工具加载，并通过命令行脚本驱动本机 WhimNote 完成全流程；同一套能力也可通过 **MCP stdio 服务**暴露给任意 MCP 客户端。支持两种模式：
+「记录 → 总结 → 导出」与 v0.6 个人助理已整理成一个 **Agent 可调用技能（v0.4.0）**，供 DSH（DeepSeek Harness）等 Agent 通过 `skill` 工具加载，并通过命令行脚本驱动本机 WhimNote 完成全流程；同一套能力也可通过 **MCP stdio 服务**暴露给任意 MCP 客户端。支持两种模式：
 
 1. **对话监听模式（`listen`）**：用户说「开始记录 / 开始听 / 用技能记录对话」后，Agent 执行 `listen start` 进入监听；之后用户每发一条消息，Agent 用 `listen record` 原样记录并只回极简确认；**直到用户明确说「总结 / 导出 / 停止」**，才用 `listen finish`（或 `listen stop`）收尾，**监听即结束**；之后的消息不再自动记录（需要用户明确说「继续记录 / 补记」才会重新开启）。
 2. **批量整理模式（`run`）**：用户一次性给出一整段笔记/转写/截图时，一次完成「导入记录 → 等图片分析与总结 → 导出 HTML → 校验」；也可用 `record → summarize → export` 分步处理。
@@ -175,8 +229,9 @@ npm run build
 - **Agent 调用方式**：Agent 在技能目录看到 `whimnote-minutes` 后调用 `skill` 工具加载 `SKILL.md`，按协议执行 `<skill-dir>/scripts/whimnote.py`；无需改动 DSH profile 或安装插件；
 - **脚本只依赖 Python 标准库**（3.10+），通过 WhimNote 的本机 HTTP API 操作；不复制总结/排版逻辑，不直接读写数据库；
 - **监听状态**：默认保存在 `~/.dsh/whimnote-minutes/listening-<DSH_SESSION_ID>.json`（也可 `--state-file` / `WHIMNOTE_LISTEN_STATE`），跨轮次记住当前监听会话、标题、计数与隔离/自定义服务地址，不保存 token；上下文被压缩时 Agent 可用 `listen status` 恢复。
+- **v0.4.0 个人助理扩展**：新增 CLI `today / inbox / tasks / reminders / calendar / recall / memory / changes / agent / trips`（日历命令名是 `calendar`，不是旧 SSE 的 `events`）；新增 MCP 20 个工具（共 37），`whimnote_changes_confirm` / `whimnote_changes_undo` 遵循统一变更集确认策略；`--version` 为 0.4.0。
 - **v0.3.0 新命令**：`import-url`（剪藏链接）、`label`（按 message-id 或 session-id+seq 设标签）、`checkpoint`（生成/读取续接要点）、`backup` / `restore`（JSONL 备份与恢复）、`events`（SSE 事件追赶）；`listen start`/`run --continue-from <id>` 继承上一场，`--new --archive-current` 归档新建；`doctor` 合并 `/api/diagnostics`；`verify` 新增 `source_refs_valid`（引文 seq/quote 对照）与 `source_links_preserved`（原始记录来源标题与 URL 保留），标准 16 项 / AI 17 项。
-- **MCP 服务**：`scripts/mcp_server.py` 是纯标准库的 MCP stdio 服务（JSON-RPC 2.0 / 协议 2024-11-05），暴露 17 个工具（`whimnote_doctor / sessions / record / summarize / export / verify / import_url / label / backup_jsonl / restore_jsonl / checkpoint / events / listen_start/record/status/finish/stop`）；工具调用复用 CLI 与同一契约，stdout 只输出协议消息；监听状态默认 `~/.dsh/whimnote-minutes/mcp-listening.json`（可 `--state-file` 覆盖）。客户端配置示例见 [references/mcp.md](.dsh/skills/whimnote-minutes/references/mcp.md)，无需改 DSH profile 即可用 `examples/mcp_probe.py` 验证握手。
+- **MCP 服务**：`scripts/mcp_server.py` 是纯标准库的 MCP stdio 服务（JSON-RPC 2.0 / 协议 2024-11-05），暴露 17 个纪要工具（`whimnote_doctor / sessions / record / summarize / export / verify / import_url / label / backup_jsonl / restore_jsonl / checkpoint / events / listen_start/record/status/finish/stop`）；v0.4.0 再新增 20 个个人助理工具，共 **37** 个（`whimnote_today / inbox_add / inbox_list / tasks_* / reminders_* / calendar_* / recall / memory_list / remember / changes_confirm / changes_undo / agent_turn / trips_*`）；工具调用复用 CLI 与同一契约，stdout 只输出协议消息；监听状态默认 `~/.dsh/whimnote-minutes/mcp-listening.json`（可 `--state-file` 覆盖）。客户端配置示例见 [references/mcp.md](.dsh/skills/whimnote-minutes/references/mcp.md)，无需改 DSH profile 即可用 `examples/mcp_probe.py` 验证握手。
 
 ### 对话监听示例
 
@@ -228,7 +283,12 @@ $skill = '.dsh\skills\whimnote-minutes\scripts\whimnote.py'
 
 直接对 Agent 说「开始记录」或「把这份记录整理成纪要并导出 HTML」时，`whimnote-minutes` 技能会被匹配；详细协议、参数、JSON 输出、校验项与边界见 [SKILL.md](.dsh/skills/whimnote-minutes/SKILL.md)、[CLI 参考](.dsh/skills/whimnote-minutes/references/cli.md)、[校验与边界](.dsh/skills/whimnote-minutes/references/verification.md)、[MCP 接入](.dsh/skills/whimnote-minutes/references/mcp.md)。
 
-### 验证（v0.3.0 / WhimNote v0.5.1）
+### 验证（v0.4.0 / WhimNote v0.6.0，2026-12-28）
+
+- **技能**：CLI 冒烟在隔离 8001 mock 后端通过（doctor/today/tasks/reminders/inbox/memory/changes/trips）；MCP `tools/list` = 37，含 `whimnote_today`/`whimnote_trips_create`；`.dsh/skills/whimnote-minutes/tests/test_skill_cli.py` 12 项通过；
+- **后端**：全量 pytest **260 项通过**（含 v0.5 回归、life/agent/memory/travel/backup、纪要行动项导入）；高德真实规划、真实 LLM 收件箱抽取、带引用回忆、助理创建行程均在隔离临时库验证；
+- **界面**：Playwright 以 1440×1000 与 390×844 走通 5 个入口、新建任务、回忆、助理抽屉、收件箱建议接受、行程页、行动项导入；0 console error，390 宽无横向溢出；`npm run build`（tsc + vite，75 模块）通过。
+### 验证（v0.3.0 / WhimNote v0.5.1，历史）
 
 - **DSH 加载**：技能目录被识别为 `whimnote-minutes`（catalog 描述已含剪藏/标签/续会/备份恢复/MCP），`SKILL.md` v0.3.0 与资源基目录可加载；
 - **CLI（隔离 mock 后端 8010，临时 DB/附件/导出，不触碰生产）**：`doctor`（合并 diagnostics）、`import-url`（真实抓取 example.com 正文 156 字；`ftp://` 与 `127.0.0.1` 被拒绝）、`record`、`label`（`--labels decision,key` 保存/清空；实测发现 `_label_options` 把对象数组当字符串的 bug，已修复并复测）、`summarize`、`checkpoint`（`checkpoint-v1`）、`backup`（5.8KB JSONL，含依赖字段）→ `restore`（归档会话、3 条消息）、`events`、`export`（标准排版，16/16 校验含 `source_refs_valid: refs=3, quotes_checked=3` 与 `source_links_preserved: links=1`）、`verify` 独立复验通过；
@@ -262,6 +322,11 @@ $skill = '.dsh\skills\whimnote-minutes\scripts\whimnote.py'
 | `URL_IMPORT_ALLOW_PRIVATE` | 默认 0：拒绝内网/回环地址；仅可信环境需要剪藏内网链接时设 1 |
 | `DOCUMENT_EXTRACT_MAX_MB` / `DOCUMENT_EXTRACT_MAX_CHARS` | PDF/DOCX 正文抽取上限（默认 20MB / 50000 字） |
 | `IMPORT_MAX_MB` / `SSE_REPLAY_SIZE` | JSONL 导入大小上限（默认 200MB）/ SSE 环形缓冲事件数（默认 500） |
+| `TIMEZONE` | 本地时区（默认 `Asia/Shanghai`），用于今日边界、提醒/日程本地时间与简报 |
+| `AGENT_MAX_TURNS` / `LLM_TOOL_PROTOCOL` | 助理单轮最多工具循环（默认 6）/ `auto\|native\|json`（工具协议自动探测/原生/JSON 降级） |
+| `REMINDER_POLL_SECONDS` / `BRIEF_TIME` / `INBOX_EXTRACT_ENABLED` | 提醒轮询间隔（默认 5 秒）/ 简报时间偏好（默认 08:00）/ 收件箱后台提炼开关（默认 1） |
+| `AMAP_WEB_SERVICE_KEY` / `AMAP_JS_KEY` / `AMAP_API_BASE` | 高德 Web 服务 Key（地点/路线/天气/POI）/ 高德 JS Key（地图显示）/ API 基地址；不配也能规划但用估算路线、天气待确认 |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_TO` / `SMTP_TLS` | 可选 SMTP 邮件提醒/简报，只发送到 `SMTP_TO`；不配时只有页面/浏览器通知 |
 
 > v0.5.1 起不再有 `APP_ACCESS_TOKEN`（`.env` 里残留的旧变量会被忽略；技能 `WHIMNOTE_TOKEN` 也非必需，仅兼容旧后端）。
 
@@ -272,30 +337,31 @@ $skill = '.dsh\skills\whimnote-minutes\scripts\whimnote.py'
 - 数据库：`backend/data/whimnote.db`（SQLite WAL）；
 - 附件：`backend/data/files/<sha256 前两位>/<sha256>`；
 - 导出：`backend/data/exports/`（HTML，图片以 base64 内嵌）；
-- 备份：停服务后复制 `backend/data/` 即可；也可在页面按会话导出 **JSONL 备份**（含消息、标签、总结版本、锚点与可选 base64 附件），在另一台机器导入；
+- 备份：停服务后复制 `backend/data/` 即可；也可在页面按会话导出 **JSONL v1 备份**（含消息、标签、总结版本、锚点与可选 base64 附件），在另一台机器导入；
+- **v0.6 备份 v2**：`GET /api/backup/export` 导出 JSONL（任务/提醒/日程/记忆/变更集/Agent 线程与消息/行程与版本/简报/独立收件箱消息，含 boundary 说明），`POST /api/backup/import`（`{jsonl, mode: "skip"|"replace"}`）导入并重建检索索引；v2 **不包含旧会话/附件/导出**（旧会话继续用 JSONL v1）；导出可含敏感原文，请妥善保管；
 - 导入：`POST /api/sessions/import` 默认把备份恢复为归档会话（不打扰当前进行中纪要）；`activate=1` 会遵守单 active 规则（可搭配 `archive_current=1`）；JSONL v1 不包含 `llm_call`/`export` 历史与 `summary_segment` 分段内部行；
 - 清空数据：停止服务并删除 `backend/data/whimnote.db` 后重启；
-- 升级说明：启动时会自动迁移旧数据库（v0.3 的 `capture_session`/`context_text`、`attachment` 图片用途与视觉分析、`message_attachment` 逐消息用途/角色；v0.5 新增 `continued_from`、消息来源列、`summary_artifact.anchors_json/meta_json`、`llm_call.error_type/prompt_version/attempts` 与新表 `message_label` / `summary_segment` / `session_checkpoint`），保留原有记录；迁移前建议手工备份数据库（`backend/data/backups/` 已有历史备份）。
+- 升级说明：启动时会自动迁移旧数据库（v0.3 的 `capture_session`/`context_text`、`attachment` 图片用途与视觉分析、`message_attachment` 逐消息用途/角色；v0.5 新增 `continued_from`、消息来源列、`summary_artifact.anchors_json/meta_json`、`llm_call.error_type/prompt_version/attempts` 与新表 `message_label` / `summary_segment` / `session_checkpoint`），保留原有记录；迁移前建议手工备份数据库（`backend/data/backups/` 已有历史备份）。v0.6 启动迁移只新增表/列（`message.inbox_state` 与 11 张新表），旧 4 场/24 消息/13 制品在生产库副本上演练通过；详见 [v0.6 实现说明](docs/v06-实现说明.md)。
 
 ## 测试与冒烟
 
 ```powershell
-# 后端测试（79 项，mock LLM，不产生模型费用；v0.4 回归 + v0.5 新功能）
-.\.venv\Scripts\python.exe -m pytest
+# 后端测试（260 项，mock LLM，不产生模型费用；v0.4/v0.5 回归 + v0.6 life/agent/memory/travel/backup/行动项）
+.\.venv\Scripts\python.exe -m pytest backend\tests
 
 # 技能离线单测（12 项，纯标准库、无需后端）
-.\.venv\Scripts\python.exe .dsh\skills\whimnote-minutes\tests\test_skill_cli.py
+.\.venv\Scripts\python.exe -m pytest .dsh\skills\whimnote-minutes\tests\test_skill_cli.py
 
 # 真实 LLM 端到端冒烟（先启动后端；会创建演示纪要）
 .\.venv\Scripts\python.exe scripts\smoke_e2e.py
 
-# 前端构建（v0.5 新 UI）
+# 前端构建（v0.6 五个入口 + 助理抽屉）
 cd frontend; npm run build
 ```
 
-测试文件（79 项）：`test_api.py` 14（既有回归）、`test_importers.py` 41（URL 安全校验/抓取/正文抽取、DOCX/PDF 与异常）、`test_session_io.py` 8（JSONL 容错/缺失附件/序号修复）、`test_llm_retry.py` 6（重试/错误类型/预算分组）、`test_v05.py` 10（分层总结/锚点/标签/checkpoint/继承/SSE/URL/DOCX/JSONL 回环/诊断/旧库迁移顺序回归）。技能离线测试 12 项在 `.dsh/skills/whimnote-minutes/tests/test_skill_cli.py`。
+后端测试共 **260 项**（2026-12-28 全量通过）：既有的 79 项（`test_api.py`、`test_importers.py`、`test_session_io.py`、`test_llm_retry.py`、`test_v05.py`）+ v0.6 的 `test_life_*`、`test_agent_*`、`test_memory.py`、`test_travel_*`、`test_backup_v2.py`、`test_v06_action_items.py`。技能离线测试 12 项在 `.dsh/skills/whimnote-minutes/tests/test_skill_cli.py`。
 
-## API 摘要（v0.5.1 起全部免鉴权；`/api/health` 仍可用于探活）
+## API 摘要（v0.5.1 起全部免鉴权；`/api/health` 可用于探活）
 
 - 纪要：`POST /api/sessions`（可带 `context`、`archive_current`、`continue_from` 继承上一场；返回 `session`/`checkpoint`/`warnings`）、`GET /api/sessions`、`GET /api/sessions/{id}`、`PATCH /api/sessions/{id}`（标题/背景/`auto_summary_seconds`：`0/30/60/120/600`）、`POST /api/sessions/{id}/archive`、`GET/POST /api/sessions/{id}/checkpoint`（读取或生成续接要点）；
 - 总结：`GET /api/sessions/{id}/minutes`（含 `summarizing` / `summary_job_status` / `summary_job` 尝试次数与最近错误；artifact 含 `meta`、`anchors`、`source_refs`；`/api/config` 返回可选档位、预算与提示词版本）、`GET /api/sessions/{id}/preview`（右侧预览：与导出一致的 `figures` + `raw_messages`，原始消息含 labels/来源链接）、`POST /api/sessions/{id}/refresh-summary`（≥3 条；正在总结时 `ignored: true`；已覆盖全部记录时 `refresh_all: true` 从头重算；超预算自动分层）、`POST /api/sessions/{id}/ai-document/preview`、`POST /api/sessions/{id}/export`（`format: "html"`，`engine: "standard" | "ai"`）、`GET /api/exports/{id}/download`；
@@ -303,7 +369,19 @@ cd frontend; npm run build
 - URL 剪藏：`POST /api/import/url`（`{url, session_id?, title?}` → 抓正文并写入消息/当前纪要；返回 `message`/`session`/`source`）；
 - 事件流：`GET /api/events`（SSE，支持 `session_id`、`since_id`、`Last-Event-ID`；即使用 fetch + Bearer 订阅）、`GET /api/events/recent`（环形缓冲查询，调试/Agent 追赶）；
 - 备份：`GET /api/sessions/{id}/export/jsonl?include_files=1`（下载 JSONL 事件日志）、`POST /api/sessions/import?activate=0&archive_current=0`（请求体为 JSONL 文本）；
-- 配置与诊断：`GET /api/config`、`GET/PUT /api/settings/llm`（含 `context_window`、`summary_preference`）、`POST /api/settings/llm/test`、`GET /api/diagnostics`、`GET /api/health`。
+- 配置与诊断：`GET /api/config`（含 v0.6 `assistant` 与 capabilities）、`GET/PUT /api/settings/llm`（含 `context_window`、`summary_preference`）、`POST /api/settings/llm/test`、`GET /api/diagnostics`（含高德/SMTP/工具调用检查）、`GET /api/health`（`version=0.6.0`）。
+
+### v0.6 新 API（prefix `/api`，免鉴权，均 200/4xx JSON）
+
+- **今日 / 简报**：`GET /api/today?date=`、`GET/POST /api/briefings`；
+- **收件箱**：`POST/GET /api/inbox`、`POST /api/inbox/{message_id}/keep|archive`；
+- **任务 / 提醒 / 日历**：`GET/POST /api/tasks`、`PATCH/DELETE /api/tasks/{id}`、`POST /api/tasks/{id}/complete`、`GET/POST /api/reminders`、`PATCH/DELETE /api/reminders/{id}`、`POST /api/reminders/{id}/snooze|done|dismiss`、`GET/POST /api/calendar/events`、`PATCH/DELETE /api/calendar/events/{id}`、`GET /api/calendar/export.ics`；
+- **记忆 / 回忆 / 索引**：`GET/POST /api/memory`、`PATCH/DELETE /api/memory/{id}`、`POST /api/recall`、`GET /api/search`、`POST /api/search/rebuild`、`GET /api/search/stats`；
+- **统一变更集**：`GET/POST /api/changes`、`GET /api/changes/{id}`、`POST /api/changes/{id}/confirm|reject|undo`；
+- **Agent Core**：`POST /api/agent/turns`、`GET/POST /api/agent/threads`、`GET /api/agent/threads/{id}`；
+- **行程**：`GET/POST /api/trips`、`GET/PATCH /api/trips/{id}`、`POST /api/trips/{id}/retry|archive|restore|chat|undo|apply-to-calendar`、`GET /api/trips/{id}/export?format=md|html|ics`、`GET /api/amap/status|search|geocode`；
+- **纪要行动项**：`POST /api/sessions/{id}/action-items/import`（按钮触发，创建可撤销 change_set）；
+- **备份 v2**：`GET /api/backup/export`、`POST /api/backup/import`。
 
 ## 已知限制（下一阶段）
 
@@ -317,7 +395,6 @@ cd frontend; npm run build
 - AI 排版目前是**导出阶段的按需模式**（配预览弹窗），右侧常驻预览仍是标准排版；AI 编排的质量取决于模型，可能改写/压缩表述，请以原始记录与标准排版为准；程序强制保证全部配图出现、原始记录完整、引用跳转与安全清洗，但不做事实级校验；
 - AI 排版只允许使用内置组件库（`ai-*` 等 class），不支持模型自定义 CSS/JS/外链；生成结果按版本缓存，新增记录或总结更新后需重新生成；重试/失败时标准排版始终可用；
 - 插图也会做一次视觉分析（仅用于生成图注，不进入总结），比纯跳过分析多一次模型调用；
-- 还没有长期原子记忆、人物/项目实体卡、日摘要/周回顾、检索问答（M2/M3）；
 - 归档后的纪要暂不支持「继续追加」（可以导出现有总结，或新建一场并「继承上一场」续接要点）；
 - 总结面板在 SSE 连接可用时由事件驱动刷新，断线时自动降级到轮询；分层总结按估算 token 分段/归并（中文约 1 token/字、ASCII 约 4 字符/token），极端超长会话仍受模型上下文窗口与代码保护上限约束；分段/中间归并结果保存在 `summary_segment`，不进入 HTML 原始记录（原始记录始终是完整原文）；
 - URL 剪藏采用服务端 httpx 抓取 + 标准库正文抽取（启发式：优先 article/main/内容容器、去导航/脚本/广告），不执行页面 JS；需要登录、强反爬或纯前端渲染的页面可能抓不到正文，可手动粘贴正文；默认拒绝内网/回环地址（可由 `URL_IMPORT_ALLOW_PRIVATE=1` 放开）；网页内容按「素材非指令」处理；
@@ -326,10 +403,25 @@ cd frontend; npm run build
 - **无访问口令（v0.5.1）**：仅适合「单人 + 本机 + 127.0.0.1」使用；任何能访问该端口的本机进程/浏览器扩展都能读写数据。不要把 8000 直接暴露公网或转发给不可信网络；远程访问请用 SSH 隧道或反向代理层鉴权。
 - MCP 服务以 stdio 运行，需客户端自行配置启动命令（项目不会自动修改 DSH profile）；Agent 技能依赖本机 WhimNote 后端正在运行（脚本不会自动拉起服务，会通过 `doctor`/报错提示启动命令）；监听模式跨轮次依赖状态文件（按 DSH 会话区分）与 Agent 上下文，跨机器/非默认端口可使用 `--base-url`/`--state-file`；WhimNote 的自动总结档位在监听期间仍可能在后台生成中间总结，Agent 不会在用户要求前展示/导出；导出校验只保证结构与完整性（原始输入/附件/配图/标签/离线自包含/来源引用与链接），不做摘要事实校验；AI 排版质量与耗时仍取决于后端 LLM；跨机器使用需可达的 `--base-url`（0.5.1 起无需口令；不要把无鉴权的服务暴露到不可信网络）。
 
+### v0.6 已知限制（诚实说明）
+
+- **提醒依赖本机后端常驻**：无手机推送/微信/飞书；页面通知需页面打开并授权（无头测试中浏览器通知为禁用），站内到点卡片与 SSE 已实测；可选 SMTP 邮件提醒代码已接好，但本机未配置真实 SMTP，未做真实发信验证；
+- **简报**：每日/每周简报为**确定性生成**（不调用模型）并支持手动重新生成；今天首次打开 Today 时懒生成，**不是后台定时推送/邮件**；`BRIEF_TIME` 目前只是偏好字段；
+- **收件箱**只接纯文本随手记（`POST /api/inbox {text}`）；图片/文件/URL 仍可进记录与纪要，但还不会自动生成收件箱建议；建议只能接受/忽略，不能先编辑再确认（可在接受后到安排在/记忆中改，或撤销）；
+- **一键行动项**：总结「待办」→ 任务的按钮点击即写入（applied，可经 change set API 撤销），不是先出 pending 预览卡；`owner` 别人 → `waiting`；自然语言 `due` 保留在详情文字中，不自动换算成截止时间；
+- **高德/路线**：未配置高德时路线为 Haversine 估算，天气标「待确认」；高德天气只覆盖预报窗口；规划器可能留下 `possible backtracking` 等 warning 需人工判断；预算/口味/同行人等 brief 只进提示与总览，不做自动费用精算或餐厅过敏原校验；
+- **行程对话**：常见明确调整走规则快路径（不耗模型、秒级）；复杂/模糊调整走 Travel Agent（同一 Agent Core），可能达到工具轮次上限（规划已放宽到 12 轮、对话 8 轮），此时会明示并保留已有结果；行程版本可撤销/恢复；
+- **助理 `create_trip`** 会创建行程并在后台规划，但不像任务/提醒/日程/记忆那样记入可撤销 change_set（可在行程页归档/删除或用版本撤销）；
+- **检索为词法 + 问句放宽**（SQLite FTS5 trigram / n-gram），不是向量语义检索；找不到就明确说没找到；已接入消息/总结/长期记忆/助理对话/行程的增量索引与启动重建；
+- **备份 v2 范围**：新域表 + 独立收件箱消息，不含旧会话/附件二进制/导出文件；旧会话仍用 JSONL v1；跨版本导入、逐行错误会以 warnings 返回；
+- **单一 Agent Core**：没有多 Agent 编排，也没有对外发邮件/付款/订票工具；所有真实世界写入都需要用户在本机操作或确认；
+- **无访问口令**沿用 v0.5.1：仅限单人本机 `127.0.0.1`，请勿暴露公网；技能/MCP 依赖本机后端运行。
 ## 方案与设计文档
 
 - [初步项目方案](docs/00-项目初步方案.md)
 - [v0.5 实现计划与 API 契约](docs/v05-实现计划.md)
 - [个人助理系统设计与实施规划（v0.6）](docs/v06-个人助理系统设计.md)
+- [v0.6 实施契约（工程内部）](docs/v06-实施契约.md)
+- [v0.6 实现说明与验证记录](docs/v06-实现说明.md)
 - [竞品与差异化调研](docs/research/market-scan.md)
 - [数据模型 / API / 流水线细化](docs/research/design-notes.md)

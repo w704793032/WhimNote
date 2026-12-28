@@ -1,9 +1,9 @@
-# WhimNote MCP stdio 服务（技能 v0.3.0）
+# WhimNote MCP stdio 服务（技能 v0.4.0）
 
 `scripts/mcp_server.py` 把 `whimnote-minutes` 的 CLI 能力以 **MCP（Model Context Protocol）stdio** 方式暴露给支持 MCP 的 Agent/宿主。它只依赖 Python 标准库，内部用 `sys.executable` 调 `scripts/whimnote.py`，因此与 CLI 共用同一套校验、等待、重试与错误契约；MCP 层只负责握手、参数校验、超时和结果包装。
 
 - 协议：MCP JSON-RPC 2.0 over stdio（每行一条 JSON），`protocolVersion = 2024-11-05`；
-- `serverInfo = {name: "whimnote-minutes", version: "0.3.0"}`；`capabilities = {tools: {listChanged: false}}`；
+- `serverInfo = {name: "whimnote-minutes", version: "0.4.0"}`；`capabilities = {tools: {listChanged: false}}`；
 - **stdout 只输出协议消息**；日志与错误走 stderr；
 - 对应 WhimNote 0.5.0+；旧后端仍可调用 `doctor`/`sessions`/监听/记录/总结/导出/校验，新工具会得到 `service` 错误与升级提示。
 
@@ -21,7 +21,7 @@ python "<skill-dir>\scripts\mcp_server.py" \
 | `--env-file PATH` | 指定 `.env`（透传） |
 | `--state-file PATH` | 本 MCP 服务进程的监听状态文件（默认 `~/.dsh/whimnote-minutes/mcp-listening.json`；也可用 `WHIMNOTE_LISTEN_STATE`） |
 | `--debug` | 在 stderr 输出更详细的内部错误堆栈/日志（仍不打印参数正文或密钥） |
-| `--help` / `--version` | 帮助 / 版本（`whimnote-minutes-mcp 0.3.0`） |
+| `--help` / `--version` | 帮助 / 版本（`whimnote-minutes-mcp 0.4.0`） |
 
 环境变量：`WHIMNOTE_URL`、`WHIMNOTE_ROOT`、`WHIMNOTE_LISTEN_STATE`；**v0.5.1 起无需 token**（脚本不带 Authorization）。仅连旧版后端时可选 `WHIMNOTE_TOKEN` 或旧 `.env` 的 `APP_ACCESS_TOKEN`。子进程继承当前环境并强制 `PYTHONIOENCODING=utf-8`、`PYTHONUTF8=1`。**不要**把 token 写进命令参数。
 
@@ -174,3 +174,18 @@ python "<skill-dir>\examples\mcp_probe.py" --call whimnote_listen_start --args-f
 - 不自动启动 WhimNote 后端；后端未运行时会得到 `service` 错误与启动提示（`doctor` 的 hint）。
 - 工具 Schema 固定为 17 个；WhimNote 后续新增能力需同步更新 `mcp_server.py`、本文件与 `SKILL.md`。
 - 当前版本 `0.3.0`，对应 WhimNote `0.5.0`；旧版 WhimNote 0.4.0 可继续用 `doctor`/`sessions`/监听/记录/总结/导出/校验，其余工具返回升级提示。
+## v0.4.0 个人助理工具（原 17 个纪要工具保持兼容，共 37 个）
+
+| 工具 | 说明 |
+|---|---|
+| `whimnote_today` | 今日页与简报 |
+| `whimnote_inbox_add` / `whimnote_inbox_list` | 收件箱随手记与建议 |
+| `whimnote_tasks_create` / `whimnote_tasks_list` / `whimnote_tasks_complete` | 任务/承诺/等待 |
+| `whimnote_reminders_create` / `whimnote_reminders_snooze` | 提醒 |
+| `whimnote_calendar_list` / `whimnote_calendar_create` | 本地日程 |
+| `whimnote_recall` / `whimnote_memory_list` / `whimnote_remember` | 带引用回忆与长期记忆 |
+| `whimnote_changes_confirm` / `whimnote_changes_undo` | 统一变更集确认/撤销 |
+| `whimnote_agent_turn` | 唯一 Agent Core 对话 |
+| `whimnote_trips_create` / `whimnote_trips_get` / `whimnote_trips_chat` / `whimnote_trips_apply_to_calendar` | 行程工作室 |
+
+外部 Agent 调用写入工具时：若返回 `status: "pending"` 或 `change_set_id`，必须先向用户展示摘要，得到明确同意后再调用 `whimnote_changes_confirm`；不得自动确认批量/改删/加入日历等变更。

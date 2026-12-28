@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WhimNote agent skill CLI (v0.3.0): listen/batch record -> summarize -> export -> verify, plus URL import, labels, JSONL backup/restore, events and checkpoints."""
+"""WhimNote agent skill CLI (v0.4.0): WhimNote personal assistant (today, inbox, tasks, reminders, calendar, recall, memory, trips, changes, agent turn) plus the original minutes workflow (listen/batch record -> summarize -> export -> verify, URL import, labels, JSONL backup/restore, events and checkpoints)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import unquote, urlencode, urlparse
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_TIMEOUT = 240
 AI_HTTP_TIMEOUT = 420
@@ -297,6 +297,9 @@ class ApiClient:
 
     def put(self, path: str, payload: dict[str, Any] | None = None, *, timeout: float = 60) -> Any:
         return self.request("PUT", path, payload or {}, timeout=timeout)
+
+    def delete(self, path: str, *, timeout: float = 60) -> Any:
+        return self.request("DELETE", path, timeout=timeout)
 
     def get_raw(
         self,
@@ -3050,6 +3053,154 @@ class _JsonArgumentParser(argparse.ArgumentParser):
         raise UsageError(f"参数错误：{message}", hint="运行 `python whimnote.py <命令> --help` 查看用法。")
 
 
+
+# --------------------------------------------------------------------------- #
+# v0.4.0：个人助理命令（与纪要命令共存；全部走 /api，免口令）
+# --------------------------------------------------------------------------- #
+
+def _v06_client(args: argparse.Namespace) -> ApiClient:
+    return ApiClient(load_settings(args))
+
+
+def _v06_query(path: str, *, method: str = "GET", payload: dict[str, Any] | None = None, args: argparse.Namespace) -> dict[str, Any]:
+    client = _v06_client(args)
+    result = client.request(method, path, payload, timeout=getattr(args, "timeout", 60))
+    return result if isinstance(result, dict) else {"data": result}
+
+
+def cmd_v06_today(args: argparse.Namespace) -> dict[str, Any]:
+    path = "/today" + (f"?date={urlencode({"date": args.date})}" if getattr(args, "date", None) else "")
+    return {"ok": True, "today": _v06_query(path, args=args)}
+
+
+def cmd_v06_inbox(args: argparse.Namespace) -> dict[str, Any]:
+    action = args.inbox_action
+    if action == "add":
+        res = _v06_query("/inbox", method="POST", payload={"text": args.text}, args=args)
+        return {"ok": True, "message": res.get("message"), "job_id": res.get("job_id")}
+    if action == "keep" or action == "archive":
+        res = _v06_query(f"/inbox/{args.message_id}/{action}", method="POST", args=args)
+        return {"ok": True, "message": res.get("message")}
+    query = urlencode({"state": args.state, "limit": args.limit})
+    return {"ok": True, "items": _v06_query(f"/inbox?{query}", args=args).get("items", [])}
+
+
+def cmd_v06_tasks(args: argparse.Namespace) -> dict[str, Any]:
+    action = args.task_action
+    if action == "list":
+        query = urlencode({"view": args.view, "date_from": args.date_from or "", "date_to": args.date_to or ""})
+        return {"ok": True, "tasks": _v06_query(f"/tasks?{query}", args=args).get("tasks", [])}
+    if action == "create":
+        payload = {"title": args.title, "kind": args.kind, "detail": args.detail or "", "priority": args.priority}
+        if args.due_at: payload["due_at"] = args.due_at
+        if args.counterparty: payload["counterparty"] = args.counterparty
+        if args.remind_at: payload["remind_at"] = args.remind_at
+        res = _v06_query("/tasks", method="POST", payload=payload, args=args)
+        return {"ok": True, "task": res.get("task"), "reminder": res.get("reminder")}
+    if action == "complete":
+        res = _v06_query(f"/tasks/{args.task_id}/complete", method="POST", args=args)
+        return {"ok": True, "task": res.get("task")}
+    raise UsageError(f"未知任务操作：{action}")
+
+
+def cmd_v06_reminders(args: argparse.Namespace) -> dict[str, Any]:
+    action = args.reminder_action
+    if action == "list":
+        query = urlencode({"status": args.status or ""})
+        return {"ok": True, "reminders": _v06_query(f"/reminders?{query}", args=args).get("reminders", [])}
+    if action == "create":
+        payload = {"text": args.text, "remind_at": args.remind_at}
+        if args.recurrence: payload["recurrence_rule"] = args.recurrence
+        res = _v06_query("/reminders", method="POST", payload=payload, args=args)
+        return {"ok": True, "reminder": res.get("reminder")}
+    if action in ("snooze", "done", "dismiss"):
+        endpoint = "done" if action == "done" else action
+        if action == "dismiss":
+            res = _v06_query(f"/reminders/{args.reminder_id}", method="DELETE", args=args)
+        else:
+            res = _v06_query(f"/reminders/{args.reminder_id}/{endpoint}", method="POST", payload={"minutes": args.minutes} if action == "snooze" else None, args=args)
+        return {"ok": True, "reminder": res.get("reminder")}
+    raise UsageError(f"未知提醒操作：{action}")
+
+
+def cmd_v06_events(args: argparse.Namespace) -> dict[str, Any]:
+    action = args.event_action
+    if action == "list":
+        query = urlencode({"from": args.from_ts or "", "to": args.to_ts or ""})
+        return {"ok": True, "events": _v06_query(f"/calendar/events?{query}", args=args).get("events", [])}
+    if action == "create":
+        payload = {"title": args.title, "start_at": args.start_at, "end_at": args.end_at}
+        if args.location: payload["location"] = args.location
+        if args.notes: payload["notes"] = args.notes
+        res = _v06_query("/calendar/events", method="POST", payload=payload, args=args)
+        return {"ok": True, "event": res.get("event"), "conflicts": res.get("conflicts", [])}
+    raise UsageError(f"未知日程操作：{action}")
+
+
+def cmd_v06_recall(args: argparse.Namespace) -> dict[str, Any]:
+    payload = {"query": args.query}
+    if args.types: payload["types"] = args.types.split(",")
+    return {"ok": True, "result": _v06_query("/recall", method="POST", payload=payload, args=args)}
+
+
+def cmd_v06_memory(args: argparse.Namespace) -> dict[str, Any]:
+    action = args.memory_action
+    if action == "list":
+        query = urlencode({"status": args.status, "subject": args.subject or "", "q": args.q or ""})
+        return {"ok": True, "memories": _v06_query(f"/memory?{query}", args=args).get("memories", [])}
+    if action == "remember":
+        payload = {"content": args.content, "kind": args.kind, "subject": args.subject or ""}
+        if args.source_message_id:
+            payload["source_refs"] = [{"type": "message", "id": args.source_message_id}]
+        res = _v06_query("/memory", method="POST", payload=payload, args=args)
+        return {"ok": True, "memory": res.get("memory")}
+    if action == "forget":
+        res = _v06_query(f"/memory/{args.memory_id}", method="DELETE", args=args)
+        return {"ok": True, "memory": res.get("memory")}
+    raise UsageError(f"未知记忆操作：{action}")
+
+
+def cmd_v06_changes(args: argparse.Namespace) -> dict[str, Any]:
+    action = args.change_action
+    if action == "list":
+        query = urlencode({"status": args.status or "", "origin": args.origin or "", "limit": args.limit})
+        return {"ok": True, "changes": _v06_query(f"/changes?{query}", args=args).get("changes", [])}
+    res = _v06_query(f"/changes/{args.change_id}/{action}", method="POST", args=args)
+    return {"ok": True, "change": res.get("change")}
+
+
+def cmd_v06_agent(args: argparse.Namespace) -> dict[str, Any]:
+    payload = {"text": args.text}
+    if args.thread_id: payload["thread_id"] = args.thread_id
+    res = _v06_query("/agent/turns", method="POST", payload=payload, args=args)
+    return {"ok": True, "thread_id": res.get("thread_id"), "reply": res.get("reply"), "change_sets": res.get("change_sets", [])}
+
+
+def cmd_v06_trips(args: argparse.Namespace) -> dict[str, Any]:
+    action = args.trip_action
+    if action == "list":
+        return {"ok": True, "trips": _v06_query("/trips", args=args).get("trips", [])}
+    if action == "create":
+        brief = json.loads(args.brief) if args.brief else {}
+        if args.destination: brief["destination"] = args.destination
+        if args.start_date: brief["start_date"] = args.start_date
+        if args.days: brief["days"] = args.days
+        if args.departure_city: brief["departure_city"] = args.departure_city
+        res = _v06_query("/trips", method="POST", payload={"title": args.title, "brief": brief, "auto_start": True}, args=args)
+        return {"ok": True, "trip": res.get("trip"), "thread_id": res.get("thread_id"), "job_id": res.get("job_id")}
+    if not args.trip_id:
+        raise UsageError("需要 --trip-id")
+    if action == "get":
+        return {"ok": True, **_v06_query(f"/trips/{args.trip_id}", args=args)}
+    if action == "chat":
+        return {"ok": True, **_v06_query(f"/trips/{args.trip_id}/chat", method="POST", payload={"message": args.message}, args=args)}
+    if action == "apply-to-calendar":
+        return {"ok": True, **_v06_query(f"/trips/{args.trip_id}/apply-to-calendar", method="POST", payload={}, args=args)}
+    if action == "undo":
+        return {"ok": True, **_v06_query(f"/trips/{args.trip_id}/undo", method="POST", args=args)}
+    raise UsageError(f"未知行程操作：{action}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", help="WhimNote 仓库路径（默认自动探测）")
@@ -3059,7 +3210,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = _JsonArgumentParser(
         prog="whimnote.py",
-        description="WhimNote agent skill CLI (skill 0.3.0 for WhimNote 0.5+): interactive listen mode, batch record -> summarize -> export -> verify, URL clipping, labels, JSONL backup/restore, events and checkpoints.",
+        description="WhimNote agent skill CLI (skill 0.4.0 for WhimNote 0.6+): personal assistant (today, inbox, tasks, reminders, calendar, recall, memory, trips, changes, agent turn) plus the original minutes workflow.",
     )
     parser.add_argument("--version", action="version", version=f"whimnote-minutes-skill {VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -3203,8 +3354,74 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", default=None, help="结束原因（默认 stopped）")
     p.set_defaults(func=cmd_listen_stop)
 
-    return parser
+    # ---- v0.4.0 个人助理命令 ----
+    p = sub.add_parser("today", parents=[common], help="今日页：日程、到期/逾期、等待、待确认与简报")
+    p.add_argument("--date", default=None, help="本地日期 YYYY-MM-DD（默认今天）")
+    p.set_defaults(func=cmd_v06_today)
 
+    p = sub.add_parser("inbox", parents=[common], help="收件箱：随手记、查看建议、保留或归档")
+    p.add_argument("inbox_action", nargs="?", choices=["list", "add", "keep", "archive"], default="list")
+    p.add_argument("--text", default=None, help="add 时的原文")
+    p.add_argument("--message-id", default=None, help="keep/archive 时的消息 ID")
+    p.add_argument("--state", default="new", choices=["new", "kept", "archived"], help="list 时的状态筛选")
+    p.add_argument("--limit", type=int, default=50)
+    p.set_defaults(func=cmd_v06_inbox)
+
+    p = sub.add_parser("tasks", parents=[common], help="任务与承诺：列表、新建、完成")
+    p.add_argument("task_action", nargs="?", choices=["list", "create", "complete"], default="list")
+    p.add_argument("--view", default="all", choices=["all", "today", "upcoming", "promise", "waiting", "done"])
+    p.add_argument("--date-from", default=None); p.add_argument("--date-to", default=None)
+    p.add_argument("--task-id", default=None, help="complete 时的任务 ID")
+    p.add_argument("--title", default=None); p.add_argument("--detail", default=None)
+    p.add_argument("--kind", default="task", choices=["task", "promise", "waiting"])
+    p.add_argument("--priority", type=int, default=1, choices=[0, 1, 2])
+    p.add_argument("--due-at", default=None); p.add_argument("--remind-at", default=None); p.add_argument("--counterparty", default=None)
+    p.set_defaults(func=cmd_v06_tasks)
+
+    p = sub.add_parser("reminders", parents=[common], help="提醒：列表、新建、延后、完成、忽略")
+    p.add_argument("reminder_action", nargs="?", choices=["list", "create", "snooze", "done", "dismiss"], default="list")
+    p.add_argument("--reminder-id", default=None); p.add_argument("--text", default=None); p.add_argument("--remind-at", default=None)
+    p.add_argument("--recurrence", default=None); p.add_argument("--minutes", type=int, default=10); p.add_argument("--status", default=None)
+    p.set_defaults(func=cmd_v06_reminders)
+
+    p = sub.add_parser("calendar", parents=[common], help="本地日程：列表、新建（冲突提示）")
+    p.add_argument("event_action", nargs="?", choices=["list", "create"], default="list")
+    p.add_argument("--from", dest="from_ts", default=None); p.add_argument("--to", dest="to_ts", default=None)
+    p.add_argument("--title", default=None); p.add_argument("--start-at", default=None); p.add_argument("--end-at", default=None)
+    p.add_argument("--location", default=None); p.add_argument("--notes", default=None)
+    p.set_defaults(func=cmd_v06_events)
+
+    p = sub.add_parser("recall", parents=[common], help="带来源引用的回忆问答")
+    p.add_argument("query", help="自然语言问题")
+    p.add_argument("--types", default=None, help="逗号分隔的文档类型（message/summary/memory/agent/trip）")
+    p.set_defaults(func=cmd_v06_recall)
+
+    p = sub.add_parser("memory", parents=[common], help="长期记忆：列表、记住、忘记")
+    p.add_argument("memory_action", nargs="?", choices=["list", "remember", "forget"], default="list")
+    p.add_argument("--memory-id", default=None); p.add_argument("--content", default=None)
+    p.add_argument("--kind", default="fact", choices=["fact", "preference"]); p.add_argument("--subject", default=None)
+    p.add_argument("--status", default="active"); p.add_argument("--q", default=None); p.add_argument("--source-message-id", default=None)
+    p.set_defaults(func=cmd_v06_memory)
+
+    p = sub.add_parser("changes", parents=[common], help="统一变更集：列表、确认、拒绝、撤销")
+    p.add_argument("change_action", nargs="?", choices=["list", "confirm", "reject", "undo"], default="list")
+    p.add_argument("--change-id", default=None); p.add_argument("--status", default=None); p.add_argument("--origin", default=None)
+    p.add_argument("--limit", type=int, default=50)
+    p.set_defaults(func=cmd_v06_changes)
+
+    p = sub.add_parser("agent", parents=[common], help="向唯一 Agent Core 发一句自然语言指令")
+    p.add_argument("text", help="指令文本")
+    p.add_argument("--thread-id", default=None, help="继续已有对话线程")
+    p.set_defaults(func=cmd_v06_agent)
+
+    p = sub.add_parser("trips", parents=[common], help="行程工作室：列表/新建/查看/对话/加入日历/撤销")
+    p.add_argument("trip_action", nargs="?", choices=["list", "create", "get", "chat", "apply-to-calendar", "undo"], default="list")
+    p.add_argument("--trip-id", default=None); p.add_argument("--title", default=None); p.add_argument("--brief", default=None, help="JSON 格式的 brief")
+    p.add_argument("--destination", default=None); p.add_argument("--departure-city", default=None); p.add_argument("--start-date", default=None); p.add_argument("--days", type=int, default=None)
+    p.add_argument("--message", default=None, help="chat 时的调整指令")
+    p.set_defaults(func=cmd_v06_trips)
+
+    return parser
 
 def main(argv: list[str] | None = None) -> int:
     use_utf8_stdio()

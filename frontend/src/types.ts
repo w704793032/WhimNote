@@ -7,6 +7,12 @@ export type ToastTone = 'info' | 'success' | 'error';
 
 export type NotifyFn = (message: string, tone?: ToastTone) => void;
 
+/** v0.6 单一 SPA 的 5 个主入口。 */
+export type MainView = 'today' | 'arrangement' | 'trip' | 'records' | 'recall';
+export type RecordsTab = 'minutes' | 'inbox';
+export type ArrangementTab = 'tasks' | 'calendar' | 'reminders';
+export type RecallTab = 'search' | 'memory' | 'review';
+
 export interface Session {
   id: string;
   title: string;
@@ -378,6 +384,32 @@ export interface AppConfig {
     jsonl?: boolean | null;
     sse?: boolean | null;
     hierarchical_summary?: boolean | null;
+    agent_core?: boolean | null;
+    tasks?: boolean | null;
+    reminders?: boolean | null;
+    calendar?: boolean | null;
+    memory?: boolean | null;
+    recall?: boolean | null;
+    trips?: boolean | null;
+    briefing?: boolean | null;
+    smtp?: boolean | null;
+    amap?: boolean | null;
+    tool_calling?: boolean | null;
+    jsonl_v2?: boolean | null;
+    [key: string]: unknown;
+  } | null;
+  /** v0.6 助理配置概要（不含任何密钥；amap_js_key 为浏览器地图公开 key）。 */
+  assistant?: {
+    timezone?: string;
+    max_turns?: number;
+    reminder_poll_seconds?: number;
+    brief_time?: string;
+    inbox_extract_enabled?: boolean | null;
+    tool_protocol?: string;
+    amap_configured?: boolean | null;
+    amap_js_key?: string | null;
+    smtp_configured?: boolean | null;
+    [key: string]: unknown;
   } | null;
   summary?: {
     min_records?: number;
@@ -426,6 +458,21 @@ export type ServerEventType =
   | 'export_ready'
   | 'ai_layout_ready'
   | 'session_imported'
+  | 'reminder_due'
+  | 'task_changed'
+  | 'event_changed'
+  | 'memory_changed'
+  | 'change_set_created'
+  | 'change_set_resolved'
+  | 'inbox_suggestions_ready'
+  | 'agent_message_created'
+  | 'agent_progress'
+  | 'briefing_ready'
+  | 'search_index_updated'
+  | 'trip_plan_started'
+  | 'trip_agent_event'
+  | 'trip_version_ready'
+  | 'trip_plan_failed'
   | string;
 
 export interface ServerEvent<T extends Record<string, unknown> = Record<string, unknown>> {
@@ -521,4 +568,317 @@ export interface Diagnostics {
   warnings?: unknown[];
   runtime?: Record<string, unknown>;
   config?: Record<string, unknown>;
+}
+
+// ===== v0.6：个人助理域（今日 / 事务 / 日程 / 提醒 / 记忆 / 回忆 / 收件箱 / 变更集 / 助理）=====
+
+export type ChangeStatus = 'pending' | 'applied' | 'rejected' | 'expired' | 'undone' | string;
+export type ChangeAction = 'create' | 'update' | 'delete' | string;
+export type ChangeObjectType = 'task' | 'reminder' | 'calendar_event' | 'memory_item' | string;
+
+export interface ChangeItem {
+  action: ChangeAction;
+  object_type: ChangeObjectType;
+  object_id?: string | null;
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+/** 统一的建议 / 确认 / 撤销 / 审计模型（change_set）。 */
+export interface Change {
+  id: string;
+  origin?: string | null;
+  status: ChangeStatus;
+  title?: string | null;
+  summary_md?: string | null;
+  items?: ChangeItem[] | null;
+  source_refs?: SourceRef[] | null;
+  thread_id?: string | null;
+  message_id?: string | null;
+  created_at?: number | null;
+  resolved_at?: number | null;
+}
+
+export type TaskKind = 'task' | 'promise' | 'waiting' | string;
+export type TaskStatus = 'todo' | 'doing' | 'done' | 'cancelled' | string;
+
+export interface Task {
+  id: string;
+  title: string;
+  detail?: string | null;
+  kind?: TaskKind | null;
+  status?: TaskStatus | null;
+  priority?: number | null;
+  due_at?: number | null;
+  counterparty?: string | null;
+  project?: string | null;
+  source_refs?: SourceRef[] | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+  completed_at?: number | null;
+}
+
+export interface TaskInput {
+  title: string;
+  detail?: string;
+  kind?: TaskKind;
+  status?: TaskStatus;
+  priority?: number;
+  due_at?: number | null;
+  counterparty?: string;
+  project?: string;
+  /** 创建任务时同时建关联提醒（首触发时间，epoch 秒）。 */
+  remind_at?: number | null;
+}
+
+export type TaskPatch = Partial<Omit<TaskInput, 'title' | 'remind_at'>> & {
+  title?: string;
+  remind_at?: number | null;
+};
+
+export interface TaskMutationResponse {
+  task: Task;
+  reminder?: Reminder | null;
+}
+
+export type ReminderStatus = 'scheduled' | 'done' | 'dismissed' | string;
+
+export interface Reminder {
+  id: string;
+  text: string;
+  remind_at: number;
+  timezone?: string | null;
+  recurrence_rule?: string | null;
+  task_id?: string | null;
+  event_id?: string | null;
+  status?: ReminderStatus | null;
+  next_fire_at?: number | null;
+  last_fired_at?: number | null;
+  channels?: string[] | null;
+  source_refs?: SourceRef[] | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface ReminderInput {
+  text: string;
+  remind_at: number;
+  timezone?: string;
+  recurrence_rule?: string;
+  task_id?: string | null;
+  event_id?: string | null;
+  channels?: string[];
+}
+
+export type ReminderPatch = Partial<Omit<ReminderInput, 'text' | 'remind_at'>> & {
+  text?: string;
+  remind_at?: number;
+  status?: ReminderStatus;
+};
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start_at: number;
+  end_at: number;
+  /** 后端 SQLite 用 0/1，接口可能给 bool；用 helper 统一。 */
+  all_day?: boolean | number | null;
+  timezone?: string | null;
+  location?: string | null;
+  notes?: string | null;
+  source_refs?: SourceRef[] | null;
+  trip_id?: string | null;
+  trip_version?: number | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface CalendarEventInput {
+  title: string;
+  start_at: number;
+  end_at: number;
+  all_day?: boolean;
+  timezone?: string;
+  location?: string;
+  notes?: string;
+}
+
+export type CalendarEventPatch = Partial<CalendarEventInput>;
+
+export interface CalendarMutationResponse {
+  event: CalendarEvent;
+  conflicts?: CalendarEvent[] | null;
+}
+
+export interface Briefing {
+  id: string;
+  kind?: 'daily' | 'weekly' | string;
+  date_key?: string;
+  content?: Record<string, unknown> | string | null;
+  md?: string | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface TodayData {
+  date?: string;
+  timezone?: string | null;
+  events?: CalendarEvent[] | null;
+  tasks_due?: Task[] | null;
+  tasks_overdue?: Task[] | null;
+  waiting?: Task[] | null;
+  reminders_due?: Reminder[] | null;
+  pending_changes?: Change[] | null;
+  brief?: Briefing | string | null;
+  [key: string]: unknown;
+}
+
+export interface InboxMessage {
+  id: string;
+  seq?: number | null;
+  kind?: string | null;
+  text?: string | null;
+  created_at: number;
+  attachments?: AttachmentRef[] | null;
+  source_url?: string | null;
+  source_title?: string | null;
+  inbox_state?: string | null;
+  status?: string | null;
+  [key: string]: unknown;
+}
+
+export interface InboxItem {
+  message: InboxMessage;
+  changes: Change[];
+}
+
+export interface RecallCitation {
+  index: number;
+  doc_type?: string;
+  doc_id?: string;
+  title?: string | null;
+  quote?: string | null;
+  source_refs?: SourceRef[] | null;
+  score?: number | null;
+  [key: string]: unknown;
+}
+
+export interface RecallPayload {
+  query: string;
+  types?: string[] | null;
+  date_from?: number | string | null;
+  date_to?: number | string | null;
+}
+
+export interface RecallResult {
+  query?: string;
+  answer?: string;
+  found?: boolean;
+  citations?: RecallCitation[] | null;
+  evidence_count?: number | null;
+}
+
+export interface SearchResult {
+  doc_type?: string;
+  doc_id?: string;
+  title?: string | null;
+  snippet?: string | null;
+  text?: string | null;
+  created_at?: number | null;
+  session_id?: string | null;
+  source_refs?: SourceRef[] | null;
+  score?: number | null;
+  [key: string]: unknown;
+}
+
+export interface SearchResponse {
+  query?: string;
+  results?: SearchResult[] | null;
+}
+
+export interface SearchStats {
+  docs?: number | Record<string, number> | null;
+  [key: string]: unknown;
+}
+
+export interface MemoryItem {
+  id: string;
+  kind?: 'fact' | 'preference' | string;
+  subject?: string | null;
+  content: string;
+  valid_from?: number | null;
+  valid_until?: number | null;
+  status?: 'active' | 'superseded' | 'deleted' | string;
+  source_refs?: SourceRef[] | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface MemoryInput {
+  kind?: 'fact' | 'preference' | string;
+  subject?: string;
+  content: string;
+  valid_from?: number | null;
+  valid_until?: number | null;
+  source_refs?: SourceRef[] | null;
+}
+
+export type MemoryPatch = Partial<MemoryInput>;
+
+export interface AgentThread {
+  id: string;
+  kind?: string | null;
+  ref_id?: string | null;
+  title?: string | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+  message_count?: number | null;
+  last_message?: string | null;
+  last_message_at?: number | null;
+  last_message_preview?: string | null;
+  state_json?: unknown;
+  [key: string]: unknown;
+}
+
+export interface AgentMessage {
+  id: string;
+  thread_id?: string | null;
+  role?: 'user' | 'assistant' | string | null;
+  content_md?: string | null;
+  content?: string | null;
+  citations?: Record<string, unknown>[] | null;
+  change_set_ids?: string[] | null;
+  created_at?: number | null;
+  [key: string]: unknown;
+}
+
+export interface AgentTurnPayload {
+  text: string;
+  thread_id?: string | null;
+  scope?: string;
+  ref_id?: string | null;
+  context?: string | null;
+}
+
+export interface AgentTurnResponse {
+  thread_id?: string | null;
+  thread?: AgentThread | null;
+  user_message?: AgentMessage | null;
+  assistant_message?: AgentMessage | null;
+  reply?: string | null;
+  change_sets?: Array<Change | string> | null;
+  error?: string | null;
+  [key: string]: unknown;
+}
+
+export interface AgentThreadsResponse {
+  threads?: AgentThread[] | null;
+  [key: string]: unknown;
+}
+
+export interface AgentThreadDetailResponse {
+  thread?: AgentThread | null;
+  messages?: AgentMessage[] | null;
+  [key: string]: unknown;
 }

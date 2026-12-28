@@ -66,6 +66,8 @@ interface SummaryPanelProps {
   aiComposing: boolean;
   savingConfig: boolean;
   backingUp: boolean;
+  onImportActions?: () => void;
+  importingActions?: boolean;
   /** SSE job_retry 记录（仅当前会话，重试等待期间显示）。 */
   summaryRetry: SummaryRetryInfo | null;
   /** SSE summary_progress 记录（分段/归并进度）。 */
@@ -257,10 +259,14 @@ function PreviewSections({
   content,
   figures,
   previewLoading,
+  onImportActions,
+  importingActions = false,
 }: {
   content: SummaryContent | null;
   figures: PreviewFigure[];
   previewLoading: boolean;
+  onImportActions?: () => void;
+  importingActions?: boolean;
 }) {
   if (!content) return <p className="summary-empty">暂无结构化内容。</p>;
 
@@ -356,7 +362,20 @@ function PreviewSections({
 
       {actions.length > 0 && (
         <section className="summary-section">
-          <h3 className="summary-section-title">待办</h3>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <h3 className="summary-section-title">待办</h3>
+            {onImportActions && (
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={onImportActions}
+                disabled={importingActions}
+                title="把以下待办加入「安排」：负责人是别人 → 我在等；我/未指定 → 我的任务。可撤销。"
+              >
+                {importingActions ? '正在加入…' : '+ 加入任务'}
+              </button>
+            )}
+          </div>
           <div className="action-list">
             {actions.map((action: ActionItem, index: number) => (
               <div className="action-item" key={index}>
@@ -577,12 +596,16 @@ function ArtifactBody({
   headSeq,
   preview,
   previewLoading,
+  onImportActions,
+  importingActions = false,
 }: {
   session: Session;
   artifact: Artifact;
   headSeq: number;
   preview: DocumentPreview | null;
   previewLoading: boolean;
+  onImportActions?: () => void;
+  importingActions?: boolean;
 }) {
   const figures = preview?.figures ?? [];
   const anchors = Array.isArray(artifact.anchors) ? artifact.anchors : [];
@@ -639,6 +662,8 @@ function ArtifactBody({
           content={artifact.content_json}
           figures={figures}
           previewLoading={previewLoading}
+          onImportActions={onImportActions}
+          importingActions={importingActions}
         />
       ) : typeof artifact.md === 'string' && artifact.md.trim().length > 0 ? (
         <pre className="summary-raw">{artifact.md}</pre>
@@ -668,6 +693,8 @@ export function SummaryPanel({
   aiComposing,
   savingConfig,
   backingUp,
+  onImportActions,
+  importingActions = false,
   summaryRetry,
   summaryProgress,
   onRefresh,
@@ -1054,6 +1081,8 @@ export function SummaryPanel({
                   headSeq={headSeq}
                   preview={preview}
                   previewLoading={previewLoading}
+                  onImportActions={onImportActions}
+                  importingActions={importingActions}
                 />
               ) : session.status === 'archived' ? (
                 <EmptyState

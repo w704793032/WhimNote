@@ -25,7 +25,12 @@ export type IconName =
   | 'link'
   | 'tag'
   | 'upload'
-  | 'shield';
+  | 'shield'
+  | 'calendar'
+  | 'map'
+  | 'search'
+  | 'bell'
+  | 'trash';
 
 const ICONS: Record<IconName, ReactNode> = {
   sparkle: (
@@ -165,6 +170,39 @@ const ICONS: Record<IconName, ReactNode> = {
     <>
       <path d="M12 3.2l7.2 2.8v5.4c0 4.4-2.9 7.7-7.2 9.4-4.3-1.7-7.2-5-7.2-9.4V6z" />
       <path d="M8.7 12l2.2 2.2 4.3-4.4" />
+    </>
+  ),
+  calendar: (
+    <>
+      <rect x="3.5" y="5" width="17" height="15" rx="2.5" />
+      <path d="M8 3.3v3.2M16 3.3v3.2M3.5 10h17" />
+    </>
+  ),
+  map: (
+    <>
+      <path d="M9 4.5L3.5 6.5v13L9 17.5l6 2 5.5-2v-13L15 6.5l-6-2z" />
+      <path d="M9 4.5v13M15 6.5v13" />
+    </>
+  ),
+  search: (
+    <>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M16 16l4.5 4.5" />
+    </>
+  ),
+  bell: (
+    <>
+      <path d="M18 16.5H6l1.6-2.2V10a4.9 4.9 0 0 1 9.8 0v4.3z" />
+      <path d="M10 19.2a2 2 0 0 0 4 0" />
+      <path d="M12 4.5v1.6" />
+    </>
+  ),
+  trash: (
+    <>
+      <path d="M4.5 7h15" />
+      <path d="M9.5 7V4.8h5V7" />
+      <path d="M6.5 7l.9 12.2h9.2L17.5 7" />
+      <path d="M10 10.7v5.7M14 10.7v5.7" />
     </>
   ),
 };

@@ -3,14 +3,17 @@ import { api, downloadExportFile, errorMessage } from './api';
 import type {
   AiDocumentMeta,
   AppConfig,
+  ArrangementTab,
   ChatMessage,
   CreateSessionPayload,
   DocumentPreview,
   EventStreamState,
   LlmSettings,
+  MainView,
   MessageLabel,
   MinutesResponse,
   NotifyFn,
+  RecordsTab,
   ServerEvent,
   Session,
   SummaryJob,
@@ -29,6 +32,13 @@ import { LlmSettingsModal } from './components/LlmSettingsModal';
 import { AiPreviewModal } from './components/AiPreviewModal';
 import { Icon } from './components/Icon';
 import { Modal, Spinner, StatusBadge } from './components/common';
+import { emitServerEvent, requestAppRefresh } from './components/appBus';
+import { AssistantDrawer } from './components/AssistantDrawer';
+import { TodayView } from './views/TodayView';
+import { ArrangementView } from './views/ArrangementView';
+import { RecallView } from './views/RecallView';
+import { InboxPanel } from './views/InboxPanel';
+import { TripView } from './views/TripView';
 
 interface WorkspaceProps {
   config: AppConfig;
@@ -36,6 +46,38 @@ interface WorkspaceProps {
 }
 
 const MIN_SUMMARY_RECORDS = 3;
+
+const MAIN_VIEWS: MainView[] = ['today', 'arrangement', 'trip', 'records', 'recall'];
+
+function readViewFromHash(): MainView {
+  const raw = (typeof window !== 'undefined' ? window.location.hash : '').replace(/^#\/?/, '').split(/[?&]/)[0];
+  return (MAIN_VIEWS as string[]).includes(raw) ? (raw as MainView) : 'today';
+}
+
+/** reminder_due 的浏览器通知：已授权直接弹；未决定时尝试请求一次；不可用则静默（站内 toast 仍在）。 */
+function showBrowserNotification(text: string, reminderId: string): void {
+  if (typeof Notification === 'undefined') return;
+  try {
+    const title = 'WhimNote 提醒';
+    const options: NotificationOptions = {
+      body: text,
+      tag: reminderId ? `whimnote-reminder-${reminderId}` : 'whimnote-reminder',
+    };
+    if (Notification.permission === 'granted') {
+      new Notification(title, options);
+      return;
+    }
+    if (Notification.permission === 'default') {
+      void Notification.requestPermission()
+        .then((permission) => {
+          if (permission === 'granted') new Notification(title, options);
+        })
+        .catch(() => undefined);
+    }
+  } catch {
+    // 个浏览器 / 环境不支持通知时静默降级。
+  }
+}
 
 function asNumber(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -310,12 +352,21 @@ export function Workspace({ config, notify }: WorkspaceProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  // v0.6：SPA 主视图 / 记录子 tab / 安排 tab / 全局助理抽屉 / 收件箱角标 / 提醒去重。
+  const [view, setView] = useState<MainView>(() => readViewFromHash());
+  const [recordsTab, setRecordsTab] = useState<RecordsTab>('minutes');
+  const [arrangementTab, setArrangementTab] = useState<ArrangementTab>('tasks');
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [inboxCount, setInboxCount] = useState(0);
+  const reminderSeenRef = useRef<Set<string>>(new Set());
+
   // v0.5：SSE 连接状态、总结重试/进度、JSONL 备份与继承。
   const [eventState, setEventState] = useState<EventStreamState>('connecting');
   const [showSseHint, setShowSseHint] = useState(false);
   const [summaryRetry, setSummaryRetry] = useState<SummaryRetryInfo | null>(null);
   const [summaryProgress, setSummaryProgress] = useState<SummaryProgressInfo | null>(null);
   const [backingUp, setBackingUp] = useState(false);
+  const [importingActions, setImportingActions] = useState(false);
 
   const sessionRef = useRef<Session | null>(null);
   const eventHandlerRef = useRef<(event: ServerEvent) => void>(() => {});
@@ -326,6 +377,41 @@ export function Workspace({ config, notify }: WorkspaceProps) {
   useEffect(() => {
     setAppConfig(config);
   }, [config]);
+
+  // 主视图切换：更新 state + hash（可刷新/收藏直达；不新增路由库）。
+  const changeView = (next: MainView) => {
+    setView(next);
+    if (typeof window !== 'undefined' && window.location.hash !== `#${next}`) {
+      try {
+        window.history.replaceState(null, '', `#${next}`);
+      } catch {
+        // file:// 或受限环境下忽略 history 错误，仅做内存态切换。
+      }
+    }
+  };
+  const openRecordsTab = (tab: RecordsTab) => {
+    setRecordsTab(tab);
+    changeView('records');
+  };
+
+  useEffect(() => {
+    const handleHash = () => setView(readViewFromHash());
+    window.addEventListener('hashchange', handleHash);
+    return () => window.removeEventListener('hashchange', handleHash);
+  }, []);
+
+  // Ctrl+K / Cmd+K 开关全局助理；弹窗在最上层时不抢按键。
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        if (document.querySelector('.modal-backdrop')) return;
+        event.preventDefault();
+        setAssistantOpen((value) => !value);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, []);
 
   const applyMinutesResponse = (response: MinutesResponse, sessionId: string) => {
     const next = normalizeMinutes(response);
@@ -413,6 +499,8 @@ useEffect(() => {
   const handleServerEvent = (event: ServerEvent) => {
     const currentId = sessionRef.current?.id ?? null;
     const data = event.data ?? {};
+    // 广播给 v0.6 视图 / 助理抽屉（它们各自按需订阅，不再各建 SSE）。
+    emitServerEvent(event);
     const eventSessionId =
       event.session_id ?? (typeof data.session_id === 'string' ? data.session_id : null);
     const matchesCurrentView = eventSessionId === currentId;
@@ -534,6 +622,19 @@ useEffect(() => {
       case 'session_archived':
       case 'session_imported': {
         scheduleSessionsRefresh();
+        break;
+      }
+      case 'reminder_due': {
+        const reminderId = typeof data.reminder_id === 'string' ? data.reminder_id : '';
+        const rawText = typeof data.text === 'string' ? data.text.trim() : '';
+        const text = rawText || '提醒时间到了';
+        const occurrence = data.occurrence_at ?? data.remind_at ?? '';
+        const dedupeKey = `${reminderId}:${String(occurrence)}:${text}`;
+        if (reminderSeenRef.current.has(dedupeKey)) break;
+        if (reminderSeenRef.current.size > 500) reminderSeenRef.current = new Set();
+        reminderSeenRef.current.add(dedupeKey);
+        notify(`提醒：${text}`, 'info');
+        showBrowserNotification(text, reminderId);
         break;
       }
       default:
@@ -809,6 +910,8 @@ useEffect(() => {
       setSession(response.session);
       setSessions((previous) => upsertSession(previous, response.session));
       setStartOpen(false);
+      setRecordsTab('minutes');
+      changeView('records');
       let successText = archiving
         ? `已新建纪要「${response.session.title || '未命名纪要'}」，原纪要已归档，可随时在历史会话中查看和导出。`
         : '已开始记录，可以持续输入内容。';
@@ -1021,6 +1124,20 @@ useEffect(() => {
     }
   };
 
+  // 待办行动项 → 任务/等待（用户点击确认；幂等；可撤销）。
+  const handleImportActionItems = async () => {
+    if (!session || importingActions) return;
+    setImportingActions(true);
+    try {
+      const res = await api.importSessionActionItems(session.id);
+      notify(`已把 ${res.imported} 条行动项加入任务/等待；可在「安排」查看，撤销可恢复。`, 'success');
+      requestAppRefresh();
+    } catch (importFailure) {
+      notify(errorMessage(importFailure), 'error');
+    } finally {
+      setImportingActions(false);
+    }
+  };
   // 备份当前会话 JSONL（含附件）。
   const handleBackupJsonl = async () => {
     if (!session || backingUp) return;
@@ -1066,17 +1183,23 @@ useEffect(() => {
       if (response?.session) {
         setSession(response.session);
         setSessions((previous) => upsertSession(previous, response.session));
+        setRecordsTab('minutes');
+        changeView('records');
         return;
       }
     } catch (selectFailure) {
       notify(errorMessage(selectFailure), 'error');
     }
     setSession(target);
+    setRecordsTab('minutes');
+    changeView('records');
   };
 
   const handleGoHome = () => {
     setHistoryOpen(false);
     setSession(activeSession);
+    setRecordsTab('minutes');
+    changeView('records');
   };
 
   const handleLlmSaved = (saved: LlmSettings) => {
@@ -1174,9 +1297,74 @@ useEffect(() => {
         onCreate={openCreateModal}
         onOpenHistory={handleOpenHistory}
         onOpenSettings={() => setSettingsOpen(true)}
+        view={view}
+        onNavigate={changeView}
+        onOpenAssistant={() => setAssistantOpen(true)}
+        inboxCount={inboxCount}
       />
 
-      <div className="workspace">
+      {view === 'today' ? (
+        <TodayView
+          notify={notify}
+          eventState={eventState}
+          onNavigate={changeView}
+          onOpenInbox={() => openRecordsTab('inbox')}
+          onInboxCount={setInboxCount}
+        />
+      ) : null}
+
+      {view === 'arrangement' ? (
+        <ArrangementView
+          notify={notify}
+          eventState={eventState}
+          tab={arrangementTab}
+          onTabChange={setArrangementTab}
+        />
+      ) : null}
+
+      {view === 'trip' ? (
+        <div className="v06-trip-host">
+          <TripView notify={(text, tone) => notify(text, tone === 'success' || tone === 'error' ? tone : 'info')} />
+        </div>
+      ) : null}
+
+      {view === 'recall' ? <RecallView notify={notify} eventState={eventState} /> : null}
+
+      {view === 'records' ? (
+        <div className="v06-records-shell">
+          <div className="v06-records-bar">
+            <div className="v06-records-tabs" role="tablist" aria-label="记录分类">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={recordsTab === 'inbox'}
+                className={recordsTab === 'inbox' ? 'v06-records-tab is-active' : 'v06-records-tab'}
+                onClick={() => setRecordsTab('inbox')}
+              >
+                <Icon name="inbox" size={14} />
+                收件箱
+                {inboxCount > 0 ? <span className="v06-tab-count">{inboxCount}</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={recordsTab === 'minutes'}
+                className={recordsTab === 'minutes' ? 'v06-records-tab is-active' : 'v06-records-tab'}
+                onClick={() => setRecordsTab('minutes')}
+              >
+                <Icon name="note" size={14} />
+                纪要工作台
+              </button>
+            </div>
+            <span className="v06-records-hint">
+              {recordsTab === 'minutes'
+                ? '现有纪要工作台：持续记录 · 自动总结 · 标签 · 导出'
+                : '原文与建议卡；接受后才写入，拒绝/忽略不会产生对象'}
+            </span>
+          </div>
+
+          {recordsTab === 'minutes' ? (
+            <div className="workspace">
         <section className="panel timeline-panel">
           {session && (
             <div className="session-banner">
@@ -1243,6 +1431,8 @@ useEffect(() => {
           aiComposing={aiLoading}
           savingConfig={savingConfig}
           backingUp={backingUp}
+          onImportActions={() => void handleImportActionItems()}
+          importingActions={importingActions}
           summaryRetry={summaryRetry}
           summaryProgress={summaryProgress}
           onRefresh={() => void handleRefreshSummary()}
@@ -1252,7 +1442,16 @@ useEffect(() => {
           onAiCompose={handleAiCompose}
           onSaveAutoSummary={(seconds) => void handleSaveAutoSummary(seconds)}
         />
-      </div>
+            </div>
+          ) : (
+            <div className="v06-view inbox-view">
+              <div className="v06-page inbox-page">
+                <InboxPanel notify={notify} eventState={eventState} onInboxCount={setInboxCount} />
+              </div>
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {aiOpen && (
         <AiPreviewModal
@@ -1308,6 +1507,15 @@ useEffect(() => {
         notify={notify}
         onClose={() => setSettingsOpen(false)}
         onSaved={handleLlmSaved}
+        config={appConfig}
+      />
+
+      <AssistantDrawer
+        open={assistantOpen}
+        onOpen={() => setAssistantOpen(true)}
+        onClose={() => setAssistantOpen(false)}
+        notify={notify}
+        eventState={eventState}
       />
     </div>
   );

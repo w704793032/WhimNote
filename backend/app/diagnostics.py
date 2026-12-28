@@ -121,6 +121,15 @@ def build_diagnostics() -> dict[str, Any]:
             counts["active_sessions"] = conn.execute("SELECT COUNT(*) AS n FROM capture_session WHERE status = 'active'").fetchone()["n"]
             counts["messages"] = conn.execute("SELECT COUNT(*) AS n FROM message").fetchone()["n"]
             counts["attachments"] = conn.execute("SELECT COUNT(*) AS n FROM attachment").fetchone()["n"]
+            for table_name in ("task", "reminder", "calendar_event", "memory_item", "trip", "agent_thread", "search_doc"):
+                try:
+                    counts[table_name + "s"] = conn.execute(f"SELECT COUNT(*) AS n FROM {table_name}").fetchone()["n"]
+                except Exception:
+                    counts[table_name + "s"] = 0
+            try:
+                counts["pending_changes"] = conn.execute("SELECT COUNT(*) AS n FROM change_set WHERE status = 'pending'").fetchone()["n"]
+            except Exception:
+                counts["pending_changes"] = 0
             job_rows = conn.execute("SELECT status, COUNT(*) AS n FROM job GROUP BY status").fetchall()
             counts["jobs"] = {row["status"]: int(row["n"]) for row in job_rows}
             runtime["counts"] = counts
@@ -199,6 +208,28 @@ def build_diagnostics() -> dict[str, Any]:
     else:
         add("llm_recent_errors", True, message="近 24 小时无模型调用错误")
 
+    # v0.6 连接能力与提醒通道（只读状态；不返回任何密钥）。
+    add(
+        "amap_configured",
+        settings.amap_configured,
+        severity="warn",
+        message="高德已配置（地点/路线/天气可用）" if settings.amap_configured else "高德未配置：行程将使用估算路线，地点搜索/天气不可用（仍可手工添加候选）",
+        hint="在 .env 设置 AMAP_WEB_SERVICE_KEY；不需要地图时可不配 AMAP_JS_KEY。" if not settings.amap_configured else "",
+    )
+    add(
+        "smtp_configured",
+        settings.smtp_configured,
+        severity="info",
+        message="SMTP 邮件提醒已配置" if settings.smtp_configured else "SMTP 邮件提醒未配置：提醒只在页面/浏览器通知（需后端常驻且页面打开）",
+        hint="如需关屏提醒，在 .env 配置 SMTP_HOST/SMTP_FROM/SMTP_TO 等。" if not settings.smtp_configured else "",
+    )
+    add(
+        "llm_tool_calling",
+        (llm.configured and not llm.mock) or llm.mock,
+        severity="warn",
+        message=("Agent 工具调用：" + settings.llm_tool_protocol + "（native 优先，可降级 JSON action）") if not llm.mock else "Mock 模式：Agent 工具调用不访问真实模型",
+        hint="若主助理提示工具不支持，请在设置中换用支持 function calling 的模型，或设 LLM_TOOL_PROTOCOL=json。",
+    )
     capabilities = {
         "supports_images": llm.supports_images,
         "url_import": settings.url_import_enabled,
@@ -207,6 +238,17 @@ def build_diagnostics() -> dict[str, Any]:
         "jsonl": True,
         "sse": True,
         "hierarchical_summary": True,
+        "agent_core": True,
+        "tasks": True,
+        "reminders": True,
+        "calendar": True,
+        "memory": True,
+        "recall": True,
+        "trips": True,
+        "briefing": True,
+        "smtp": settings.smtp_configured,
+        "amap": settings.amap_configured,
+        "tool_calling": True,
     }
     ok = all(item["ok"] for item in checks if item.get("severity") == "error")
     return {

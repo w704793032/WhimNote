@@ -211,6 +211,12 @@ def _migrate_v05(conn: sqlite3.Connection) -> None:
     })
 
 
+def _migrate_v06(conn: sqlite3.Connection) -> None:
+    """v0.6 个人助理：仅给已有 message 补 inbox_state；新表由 schema.sql 创建。"""
+    _add_missing_columns(conn, "message", {
+        "inbox_state": "TEXT NOT NULL DEFAULT 'kept'",
+    })
+
 def init_db() -> None:
     settings = get_settings()
     settings.ensure_dirs()
@@ -222,6 +228,7 @@ def init_db() -> None:
         # 先给旧库补齐 v0.5 新增列（表不存在时是 no-op），再执行 schema；
         # 否则 schema 里的 ix_session_continued_from 会在旧库上因缺列而启动失败。
         _migrate_v05(conn)
+        _migrate_v06(conn)
         conn.executescript(schema)
         _migrate_capture_session(conn)
         _migrate_context_column(conn)

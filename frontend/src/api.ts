@@ -2,6 +2,16 @@
 import type {
   AiPreviewResponse,
   AppConfig,
+  AgentThreadDetailResponse,
+  AgentThreadsResponse,
+  AgentTurnPayload,
+  AgentTurnResponse,
+  Briefing,
+  CalendarEvent,
+  CalendarEventInput,
+  CalendarEventPatch,
+  CalendarMutationResponse,
+  Change,
   ImageUsageMode,
   ChatMessage,
   CreateSessionPayload,
@@ -10,18 +20,35 @@ import type {
   DocumentPreview,
   ExportFile,
   HealthInfo,
+  InboxItem,
+  InboxMessage,
   JsonlImportOptions,
   JsonlImportResult,
   LlmSettings,
   LlmSettingsUpdate,
   LlmTestResult,
+  MemoryInput,
+  MemoryItem,
+  MemoryPatch,
   MessageListResponse,
   MessageSendResult,
   MinutesResponse,
   NewMessagePayload,
+  RecallPayload,
+  RecallResult,
   RefreshSummaryResult,
+  Reminder,
+  ReminderInput,
+  ReminderPatch,
+  SearchResponse,
+  SearchStats,
   Session,
   SessionListResponse,
+  Task,
+  TaskInput,
+  TaskMutationResponse,
+  TaskPatch,
+  TodayData,
   UpdateSessionPayload,
   UploadAttachment,
   UrlImportPayload,
@@ -349,6 +376,212 @@ export const api = {
   /** 应用级 SSE 事件订阅（自动重连 / 续传；免鉴权 fetch 流）。 */
   subscribeEvents(options: EventStreamSubscribeOptions): EventStreamHandle {
     return subscribeEventsRaw(options);
+  },
+
+  // ===== v0.6：今日 / 事务 / 提醒 / 日程 / 记忆 / 回忆 / 收件箱 / 变更集 / 助理 =====
+
+  getToday(date?: string): Promise<TodayData> {
+    const query = date ? `?date=${encodeURIComponent(date)}` : '';
+    return request<TodayData>(`/today${query}`);
+  },
+
+  getBriefings(kind?: string, limit = 30): Promise<{ briefings: Briefing[] }> {
+    const params = new URLSearchParams();
+    if (kind) params.set('kind', kind);
+    params.set('limit', String(limit));
+    return request<{ briefings: Briefing[] }>(`/briefings?${params.toString()}`);
+  },
+
+  createBriefing(payload: { kind?: 'daily' | 'weekly' | string; date?: string; force?: boolean } = {}): Promise<{ briefing: Briefing }> {
+    return request<{ briefing: Briefing }>('/briefings', { method: 'POST', json: payload });
+  },
+
+  listTasks(view?: string): Promise<{ tasks: Task[] }> {
+    const query = view ? `?view=${encodeURIComponent(view)}` : '';
+    return request<{ tasks: Task[] }>(`/tasks${query}`);
+  },
+
+  createTask(payload: TaskInput): Promise<TaskMutationResponse> {
+    return request<TaskMutationResponse>('/tasks', { method: 'POST', json: payload });
+  },
+
+  updateTask(id: string, patch: TaskPatch): Promise<TaskMutationResponse> {
+    return request<TaskMutationResponse>(`/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', json: patch });
+  },
+
+  completeTask(id: string): Promise<TaskMutationResponse> {
+    return request<TaskMutationResponse>(`/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST', json: {} });
+  },
+
+  deleteTask(id: string): Promise<TaskMutationResponse> {
+    return request<TaskMutationResponse>(`/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  listReminders(status?: string): Promise<{ reminders: Reminder[] }> {
+    const query = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<{ reminders: Reminder[] }>(`/reminders${query}`);
+  },
+
+  createReminder(payload: ReminderInput): Promise<{ reminder: Reminder }> {
+    return request<{ reminder: Reminder }>('/reminders', { method: 'POST', json: payload });
+  },
+
+  updateReminder(id: string, patch: ReminderPatch): Promise<{ reminder: Reminder }> {
+    return request<{ reminder: Reminder }>(`/reminders/${encodeURIComponent(id)}`, { method: 'PATCH', json: patch });
+  },
+
+  snoozeReminder(id: string, options: { minutes?: number; until?: number } = {}): Promise<{ reminder: Reminder }> {
+    return request<{ reminder: Reminder }>(`/reminders/${encodeURIComponent(id)}/snooze`, { method: 'POST', json: options });
+  },
+
+  doneReminder(id: string): Promise<{ reminder: Reminder }> {
+    return request<{ reminder: Reminder }>(`/reminders/${encodeURIComponent(id)}/done`, { method: 'POST', json: {} });
+  },
+
+  deleteReminder(id: string): Promise<{ reminder: Reminder }> {
+    return request<{ reminder: Reminder }>(`/reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  listCalendarEvents(range: { from?: number; to?: number } = {}): Promise<{ events: CalendarEvent[] }> {
+    const params = new URLSearchParams();
+    if (typeof range.from === 'number') params.set('from', String(range.from));
+    if (typeof range.to === 'number') params.set('to', String(range.to));
+    const query = params.toString();
+    return request<{ events: CalendarEvent[] }>(`/calendar/events${query ? `?${query}` : ''}`);
+  },
+
+  createCalendarEvent(payload: CalendarEventInput): Promise<CalendarMutationResponse> {
+    return request<CalendarMutationResponse>('/calendar/events', { method: 'POST', json: payload });
+  },
+
+  updateCalendarEvent(id: string, patch: CalendarEventPatch): Promise<CalendarMutationResponse> {
+    return request<CalendarMutationResponse>(`/calendar/events/${encodeURIComponent(id)}`, { method: 'PATCH', json: patch });
+  },
+
+  deleteCalendarEvent(id: string): Promise<{ event: CalendarEvent }> {
+    return request<{ event: CalendarEvent }>(`/calendar/events/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  /** 下载本地日历 ICS 并触发保存，返回文件名。 */
+  downloadCalendarIcs(range: { from?: number; to?: number } = {}): Promise<string> {
+    const params = new URLSearchParams();
+    if (typeof range.from === 'number') params.set('from', String(range.from));
+    if (typeof range.to === 'number') params.set('to', String(range.to));
+    const query = params.toString();
+    return fetchBlobUrl(resolveApiUrl(`/calendar/export.ics${query ? `?${query}` : ''}`), 'whimnote.ics');
+  },
+
+  listMemories(params: { status?: string; subject?: string; q?: string } = {}): Promise<{ memories: MemoryItem[] }> {
+    const search = new URLSearchParams();
+    if (params.status) search.set('status', params.status);
+    if (params.subject) search.set('subject', params.subject);
+    if (params.q) search.set('q', params.q);
+    const query = search.toString();
+    return request<{ memories: MemoryItem[] }>(`/memory${query ? `?${query}` : ''}`);
+  },
+
+  createMemory(payload: MemoryInput): Promise<{ memory: MemoryItem }> {
+    return request<{ memory: MemoryItem }>('/memory', { method: 'POST', json: payload });
+  },
+
+  updateMemory(id: string, patch: MemoryPatch): Promise<{ memory: MemoryItem }> {
+    return request<{ memory: MemoryItem }>(`/memory/${encodeURIComponent(id)}`, { method: 'PATCH', json: patch });
+  },
+
+  deleteMemory(id: string): Promise<{ memory: MemoryItem }> {
+    return request<{ memory: MemoryItem }>(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  recall(payload: RecallPayload): Promise<RecallResult> {
+    return request<RecallResult>('/recall', { method: 'POST', json: payload });
+  },
+
+  searchRecords(q: string, options: { types?: string[]; limit?: number } = {}): Promise<SearchResponse> {
+    const params = new URLSearchParams();
+    params.set('q', q);
+    if (options.types && options.types.length > 0) params.set('types', options.types.join(','));
+    if (typeof options.limit === 'number') params.set('limit', String(options.limit));
+    return request<SearchResponse>(`/search?${params.toString()}`);
+  },
+
+  getSearchStats(): Promise<SearchStats> {
+    return request<SearchStats>('/search/stats');
+  },
+
+  rebuildSearchIndex(): Promise<{ indexed?: number; [key: string]: unknown }> {
+    return request<{ indexed?: number; [key: string]: unknown }>('/search/rebuild', { method: 'POST', json: {} });
+  },
+
+  getInbox(state = 'new', limit = 50): Promise<{ items: InboxItem[] }> {
+    const params = new URLSearchParams();
+    params.set('state', state);
+    params.set('limit', String(limit));
+    return request<{ items: InboxItem[] }>(`/inbox?${params.toString()}`);
+  },
+
+  captureInbox(text: string): Promise<{ message: InboxMessage }> {
+    return request<{ message: InboxMessage }>('/inbox', { method: 'POST', json: { text } });
+  },
+
+  keepInbox(messageId: string): Promise<{ message: InboxMessage }> {
+    return request<{ message: InboxMessage }>(`/inbox/${encodeURIComponent(messageId)}/keep`, { method: 'POST', json: {} });
+  },
+
+  archiveInbox(messageId: string): Promise<{ message: InboxMessage }> {
+    return request<{ message: InboxMessage }>(`/inbox/${encodeURIComponent(messageId)}/archive`, { method: 'POST', json: {} });
+  },
+
+  listChanges(params: { status?: string; origin?: string; message_id?: string; limit?: number } = {}): Promise<{ changes: Change[] }> {
+    const search = new URLSearchParams();
+    if (params.status) search.set('status', params.status);
+    if (params.origin) search.set('origin', params.origin);
+    if (params.message_id) search.set('message_id', params.message_id);
+    if (typeof params.limit === 'number') search.set('limit', String(params.limit));
+    const query = search.toString();
+    return request<{ changes: Change[] }>(`/changes${query ? `?${query}` : ''}`);
+  },
+
+  getChange(id: string): Promise<{ change: Change }> {
+    return request<{ change: Change }>(`/changes/${encodeURIComponent(id)}`);
+  },
+
+  confirmChange(id: string): Promise<{ change: Change }> {
+    return request<{ change: Change }>(`/changes/${encodeURIComponent(id)}/confirm`, { method: 'POST', json: {} });
+  },
+
+  rejectChange(id: string): Promise<{ change: Change }> {
+    return request<{ change: Change }>(`/changes/${encodeURIComponent(id)}/reject`, { method: 'POST', json: {} });
+  },
+
+  undoChange(id: string): Promise<{ change: Change }> {
+    return request<{ change: Change }>(`/changes/${encodeURIComponent(id)}/undo`, { method: 'POST', json: {} });
+  },
+
+  listAgentThreads(kind = 'assistant'): Promise<AgentThreadsResponse> {
+    return request<AgentThreadsResponse>(`/agent/threads?kind=${encodeURIComponent(kind)}`);
+  },
+
+  createAgentThread(title?: string): Promise<{ thread: { id: string; [key: string]: unknown } }> {
+    return request<{ thread: { id: string; [key: string]: unknown } }>('/agent/threads', {
+      method: 'POST',
+      json: title ? { title } : {},
+    });
+  },
+
+  getAgentThread(id: string): Promise<AgentThreadDetailResponse> {
+    return request<AgentThreadDetailResponse>(`/agent/threads/${encodeURIComponent(id)}`);
+  },
+
+  postAgentTurn(payload: AgentTurnPayload): Promise<AgentTurnResponse> {
+    return request<AgentTurnResponse>('/agent/turns', { method: 'POST', json: payload });
+  },
+
+  /** 把一场纪要最新总结的 action_items 一键转为任务/等待事项（applied，可撤销）。 */
+  importSessionActionItems(sessionId: string): Promise<{ change: Change; imported: number; skipped: number }> {
+    return request<{ change: Change; imported: number; skipped: number }>(
+      `/sessions/${encodeURIComponent(sessionId)}/action-items/import`,
+      { method: 'POST', json: {} },
+    );
   },
 };
 

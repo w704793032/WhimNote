@@ -253,7 +253,11 @@ class McpHandshakeTests(unittest.TestCase):
         self.assertEqual(responses[2]["result"], {})
         tools = responses[3]["result"]["tools"]
         names = {tool["name"] for tool in tools}
-        self.assertEqual(len(tools), 17)
+        self.assertGreaterEqual(len(tools), 37)
+        self.assertEqual(len(tools), len({tool['name'] for tool in tools}))
+        self.assertEqual(CLI.VERSION, '0.4.0')
+        names = {tool['name'] for tool in tools}
+        self.assertTrue({'whimnote_today', 'whimnote_inbox_add', 'whimnote_tasks_create', 'whimnote_recall', 'whimnote_trips_create', 'whimnote_changes_confirm'} <= names)
         self.assertTrue({"whimnote_doctor", "whimnote_listen_start", "whimnote_listen_finish", "whimnote_import_url", "whimnote_label", "whimnote_backup_jsonl", "whimnote_restore_jsonl", "whimnote_checkpoint"} <= names)
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")

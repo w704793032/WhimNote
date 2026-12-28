@@ -11,7 +11,7 @@ from fastapi import APIRouter, File, Form, Header, HTTPException, Request, Uploa
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import ai_document, db, diagnostics, document_data, events, html_export, jobs, summarize
+from . import ai_document, db, diagnostics, document_data, events, html_export, jobs, search_hooks, summarize
 from .config import AUTO_SUMMARY_OPTIONS, APP_VERSION, get_settings
 from .db import next_ulid, now, read_conn, write_tx
 from .labels import LABEL_OPTIONS, is_valid_labels, normalize_labels
@@ -258,6 +258,29 @@ async def get_config() -> dict[str, Any]:
             "jsonl": True,
             "sse": True,
             "hierarchical_summary": True,
+            "agent_core": True,
+            "tasks": True,
+            "reminders": True,
+            "calendar": True,
+            "memory": True,
+            "recall": True,
+            "trips": True,
+            "briefing": True,
+            "smtp": settings.smtp_configured,
+            "amap": settings.amap_configured,
+            "tool_calling": True,
+            "jsonl_v2": True,
+        },
+        "assistant": {
+            "timezone": settings.timezone,
+            "max_turns": settings.agent_max_turns,
+            "reminder_poll_seconds": settings.reminder_poll_seconds,
+            "brief_time": settings.brief_time,
+            "inbox_extract_enabled": settings.inbox_extract_enabled,
+            "tool_protocol": settings.llm_tool_protocol,
+            "amap_configured": settings.amap_configured,
+            "amap_js_key": settings.amap_js_key,
+            "smtp_configured": settings.smtp_configured,
         },
         "summary": {
             "min_records": settings.min_summary_records,
@@ -1096,6 +1119,7 @@ async def create_message(body: MessageCreate) -> dict[str, Any]:
             "session": session_payload,
         },
     )
+    search_hooks.index_message(message_id)
     return {
         "message": payload_message,
         "session": session_payload,
@@ -1252,6 +1276,7 @@ async def import_url(body: ImportUrlCreate) -> dict[str, Any]:
             "session": session_payload,
         },
     )
+    search_hooks.index_message(message_id)
     return {
         "message": payload_message,
         "session": session_payload,

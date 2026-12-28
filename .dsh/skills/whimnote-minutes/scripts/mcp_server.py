@@ -30,7 +30,7 @@ if str(SCRIPT_DIR) not in sys.path:
 try:
     from whimnote import VERSION as SKILL_VERSION
 except Exception:  # noqa: BLE001 - keep the server reachable for --help/--version
-    SKILL_VERSION = "0.3.0"
+    SKILL_VERSION = "0.4.0"
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "whimnote-minutes"
@@ -313,7 +313,114 @@ TOOLS: list[dict[str, Any]] = [
             "limit": _int("Max events to return (1-500). 最多返回条数（1–500）。", minimum=1, maximum=500),
         }),
     },
-]
+    # ---- v0.4.0 个人助理工具（同一 MCP 服务，纪要 17 工具保持兼容）----
+    {
+        "name": "whimnote_today",
+        "description": "Get today page: events, due/overdue tasks, waiting, reminders, pending changes and daily brief. 今日页与简报。",
+        "inputSchema": _schema({"date": _str("Local date YYYY-MM-DD (default today). 本地日期。")}),
+    },
+    {
+        "name": "whimnote_inbox_add",
+        "description": "Capture a raw note into the inbox; async extraction produces pending suggestions (never auto-applies). 随手记进入收件箱，异步产生待确认建议。",
+        "inputSchema": _schema({"text": _str("Raw note text. 原文。", min_length=1)}, ["text"]),
+    },
+    {
+        "name": "whimnote_inbox_list",
+        "description": "List inbox messages with their pending change_set suggestions. 查看收件箱原文与建议。",
+        "inputSchema": _schema({"state": _str("new|kept|archived", enum=["new", "kept", "archived"]), "limit": _int("Max items.", minimum=1, maximum=200)}),
+    },
+    {
+        "name": "whimnote_tasks_create",
+        "description": "Create a task/promise/waiting item (single explicit creation is applied and undoable). 创建任务/承诺/等待。",
+        "inputSchema": _schema({
+            "title": _str("Task title. 标题。", min_length=1),
+            "kind": _str("task|promise|waiting", enum=["task", "promise", "waiting"]),
+            "due_at": _str("Due time (epoch or ISO 8601 with offset). 截止时间。"),
+            "remind_at": _str("Optional reminder time. 提醒时间。"),
+            "counterparty": _str("Counterparty for promise/waiting. 相关人。"),
+            "detail": _str("Details. 详情。"),
+        }, ["title"]),
+    },
+    {
+        "name": "whimnote_tasks_list",
+        "description": "List tasks by view. 列出任务。",
+        "inputSchema": _schema({"view": _str("all|today|upcoming|promise|waiting|done", enum=["all", "today", "upcoming", "promise", "waiting", "done"])}),
+    },
+    {
+        "name": "whimnote_tasks_complete",
+        "description": "Complete a task by id. 完成任务。",
+        "inputSchema": _schema({"task_id": _str("Task id.", min_length=1)}, ["task_id"]),
+    },
+    {
+        "name": "whimnote_reminders_create",
+        "description": "Create a reminder (epoch or ISO 8601 time; optional RRULE subset). 创建提醒。",
+        "inputSchema": _schema({"text": _str("Reminder text.", min_length=1), "remind_at": _str("Reminder time (epoch or ISO).", min_length=1), "recurrence_rule": _str("FREQ=DAILY|WEEKLY|MONTHLY;INTERVAL=;COUNT=;UNTIL=")}, ["text", "remind_at"]),
+    },
+    {
+        "name": "whimnote_reminders_snooze",
+        "description": "Snooze a reminder by minutes. 延后提醒。",
+        "inputSchema": _schema({"reminder_id": _str("Reminder id.", min_length=1), "minutes": _int("Minutes to snooze.", minimum=1)}, ["reminder_id"]),
+    },
+    {
+        "name": "whimnote_calendar_list",
+        "description": "List local calendar events. 列出本地日程。",
+        "inputSchema": _schema({"from_ts": _int("Start epoch.", minimum=0), "to_ts": _int("End epoch.", minimum=0)}),
+    },
+    {
+        "name": "whimnote_calendar_create",
+        "description": "Create a local calendar event; returns conflict warnings. 新建本地日程并返回冲突提示。",
+        "inputSchema": _schema({"title": _str("Event title.", min_length=1), "start_at": _str("Start time (epoch or ISO).", min_length=1), "end_at": _str("End time (epoch or ISO).", min_length=1), "location": _str("Location."), "notes": _str("Notes.")}, ["title", "start_at", "end_at"]),
+    },
+    {
+        "name": "whimnote_recall",
+        "description": "Answer a question from personal records with cited sources; refuses when no evidence exists. 带来源引用的回忆问答。",
+        "inputSchema": _schema({"query": _str("Natural-language question.", min_length=1)}, ["query"]),
+    },
+    {
+        "name": "whimnote_memory_list",
+        "description": "List long-term memory items. 列出长期记忆。",
+        "inputSchema": _schema({"subject": _str("Subject filter."), "q": _str("Keyword filter."), "status": _str("active|superseded|deleted", enum=["active", "superseded", "deleted"])}),
+    },
+    {
+        "name": "whimnote_remember",
+        "description": "Remember a fact/preference about a subject. 记住事实或偏好。",
+        "inputSchema": _schema({"content": _str("Memory content.", min_length=1), "kind": _str("fact|preference", enum=["fact", "preference"]), "subject": _str("Subject."), "source_message_id": _str("Optional source message id.")}, ["content"]),
+    },
+    {
+        "name": "whimnote_changes_confirm",
+        "description": "Confirm a pending change_set returned by an assistant/inbox/trip write. 确认待确认变更。",
+        "inputSchema": _schema({"change_id": _str("Change set id.", min_length=1)}, ["change_id"]),
+    },
+    {
+        "name": "whimnote_changes_undo",
+        "description": "Undo an applied change_set. 撤销已应用变更。",
+        "inputSchema": _schema({"change_id": _str("Change set id.", min_length=1)}, ["change_id"]),
+    },
+    {
+        "name": "whimnote_agent_turn",
+        "description": "Send a natural-language instruction to the single Agent Core (writes are returned as change_sets). 向唯一 Agent Core 发指令。",
+        "inputSchema": _schema({"text": _str("Instruction text.", min_length=1), "thread_id": _str("Optional thread id.")}, ["text"]),
+    },
+    {
+        "name": "whimnote_trips_create",
+        "description": "Create a trip from a brief and start planning (travel capability of the same Agent Core). 创建行程并开始规划。",
+        "inputSchema": _schema({"brief": _str("JSON object with destination/start_date/days/...", min_length=2), "title": _str("Trip title.")}, ["brief"]),
+    },
+    {
+        "name": "whimnote_trips_get",
+        "description": "Get a trip detail including current itinerary and versions. 查看行程与逐日安排。",
+        "inputSchema": _schema({"trip_id": _str("Trip id.", min_length=1)}, ["trip_id"]),
+    },
+    {
+        "name": "whimnote_trips_chat",
+        "description": "Adjust an itinerary in the trip scope (same Agent Core with travel capability). 在行程内对话调整安排。",
+        "inputSchema": _schema({"trip_id": _str("Trip id.", min_length=1), "message": _str("Adjustment request.", min_length=1)}, ["trip_id", "message"]),
+    },
+    {
+        "name": "whimnote_trips_apply_to_calendar",
+        "description": "Propose a pending change_set adding trip items to the local calendar. 生成把行程加入日历的待确认变更。",
+        "inputSchema": _schema({"trip_id": _str("Trip id.", min_length=1)}, ["trip_id"]),
+    },]
 
 TOOL_BY_NAME: dict[str, dict[str, Any]] = {tool["name"]: tool for tool in TOOLS}
 
@@ -629,6 +736,65 @@ def _tool_tokens(name: str, args: dict[str, Any]) -> tuple[list[str], str | None
             tokens.extend(["--after-id", str(args["after_id"])])
         if args.get("limit") is not None:
             tokens.extend(["--limit", str(args["limit"])])
+    elif name == "whimnote_today":
+        tokens = ["today"]
+        if args.get("date"): tokens.extend(["--date", str(args["date"])])
+    elif name == "whimnote_inbox_add":
+        tokens = ["inbox", "add", "--text-file", "-"]; stdin_text = str(args["text"])
+    elif name == "whimnote_inbox_list":
+        tokens = ["inbox", "list"]
+        if args.get("state"): tokens.extend(["--state", str(args["state"])])
+        if args.get("limit") is not None: tokens.extend(["--limit", str(args["limit"])])
+    elif name == "whimnote_tasks_create":
+        tokens = ["tasks", "create", "--title", str(args["title"])]
+        if args.get("kind"): tokens.extend(["--kind", str(args["kind"])])
+        for src, dest in (("due_at", "--due-at"), ("remind_at", "--remind-at"), ("counterparty", "--counterparty"), ("detail", "--detail")):
+            if args.get(src): tokens.extend([dest, str(args[src])])
+    elif name == "whimnote_tasks_list":
+        tokens = ["tasks", "list"]
+        if args.get("view"): tokens.extend(["--view", str(args["view"])])
+    elif name == "whimnote_tasks_complete":
+        tokens = ["tasks", "complete", "--task-id", str(args["task_id"])]
+    elif name == "whimnote_reminders_create":
+        tokens = ["reminders", "create", "--text", str(args["text"]), "--remind-at", str(args["remind_at"])]
+        if args.get("recurrence_rule"): tokens.extend(["--recurrence", str(args["recurrence_rule"])])
+    elif name == "whimnote_reminders_snooze":
+        tokens = ["reminders", "snooze", "--reminder-id", str(args["reminder_id"]), "--minutes", str(args.get("minutes") or 10)]
+    elif name == "whimnote_calendar_list":
+        tokens = ["calendar", "list"]
+        if args.get("from_ts") is not None: tokens.extend(["--from", str(args["from_ts"])])
+        if args.get("to_ts") is not None: tokens.extend(["--to", str(args["to_ts"])])
+    elif name == "whimnote_calendar_create":
+        tokens = ["calendar", "create", "--title", str(args["title"]), "--start-at", str(args["start_at"]), "--end-at", str(args["end_at"])]
+        if args.get("location"): tokens.extend(["--location", str(args["location"])])
+        if args.get("notes"): tokens.extend(["--notes", str(args["notes"])])
+    elif name == "whimnote_recall":
+        tokens = ["recall", str(args["query"])]
+        if args.get("types"): tokens.extend(["--types", str(args["types"])])
+    elif name == "whimnote_memory_list":
+        tokens = ["memory", "list"]
+        for src, dest in (("subject", "--subject"), ("q", "--q"), ("status", "--status")):
+            if args.get(src): tokens.extend([dest, str(args[src])])
+    elif name == "whimnote_remember":
+        tokens = ["memory", "remember", "--content", str(args["content"])]
+        for src, dest in (("kind", "--kind"), ("subject", "--subject"), ("source_message_id", "--source-message-id")):
+            if args.get(src): tokens.extend([dest, str(args[src])])
+    elif name == "whimnote_changes_confirm":
+        tokens = ["changes", "confirm", "--change-id", str(args["change_id"])]
+    elif name == "whimnote_changes_undo":
+        tokens = ["changes", "undo", "--change-id", str(args["change_id"])]
+    elif name == "whimnote_agent_turn":
+        tokens = ["agent", str(args["text"])]
+        if args.get("thread_id"): tokens.extend(["--thread-id", str(args["thread_id"])])
+    elif name == "whimnote_trips_create":
+        tokens = ["trips", "create", "--brief", str(args["brief"])]
+        if args.get("title"): tokens.extend(["--title", str(args["title"])])
+    elif name == "whimnote_trips_get":
+        tokens = ["trips", "get", "--trip-id", str(args["trip_id"])]
+    elif name == "whimnote_trips_chat":
+        tokens = ["trips", "chat", "--trip-id", str(args["trip_id"]), "--message", str(args["message"])]
+    elif name == "whimnote_trips_apply_to_calendar":
+        tokens = ["trips", "apply-to-calendar", "--trip-id", str(args["trip_id"])]
     else:
         raise RpcError(-32602, f"Unknown tool: {name}")
     inner = CLI_INNER_TIMEOUTS.get(name)

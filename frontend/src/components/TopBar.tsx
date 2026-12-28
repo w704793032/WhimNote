@@ -1,7 +1,15 @@
-import type { Session } from '../types';
+import type { MainView, Session } from '../types';
 import { sessionStatusMeta } from '../lib/format';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { StatusBadge } from './common';
+
+const NAV_ITEMS: { key: MainView; label: string; icon: IconName }[] = [
+  { key: 'today', label: '今日', icon: 'clock' },
+  { key: 'arrangement', label: '安排', icon: 'calendar' },
+  { key: 'trip', label: '行程', icon: 'map' },
+  { key: 'records', label: '记录', icon: 'inbox' },
+  { key: 'recall', label: '回忆', icon: 'search' },
+];
 
 interface TopBarProps {
   /** 当前正在查看的会话（可能为已归档会话）。 */
@@ -13,6 +21,12 @@ interface TopBarProps {
   onCreate: () => void;
   onOpenHistory: () => void;
   onOpenSettings: () => void;
+  /** v0.6：当前主入口（默认 records 兼容旧调用）。 */
+  view?: MainView;
+  onNavigate?: (view: MainView) => void;
+  onOpenAssistant?: () => void;
+  /** 收件箱待处理数量（显示在「记录」入口的小角标）。 */
+  inboxCount?: number;
 }
 
 export function TopBar({
@@ -23,33 +37,62 @@ export function TopBar({
   onCreate,
   onOpenHistory,
   onOpenSettings,
+  view = 'records',
+  onNavigate,
+  onOpenAssistant,
+  inboxCount = 0,
 }: TopBarProps) {
   const status = sessionStatusMeta(session?.status);
   const hasActive = activeSession !== null;
   const activeTitle = activeSession?.title?.trim() || '未命名纪要';
 
   return (
-    <header className="topbar">
+    <header className="topbar v06-topbar">
       <div className="topbar-brand">
         <span className="brand-mark">
           <Icon name="sparkle" size={18} />
         </span>
         <div className="brand-text">
           <span className="brand-name">WhimNote</span>
-          <span className="brand-tag">随手记录 · 自动总结</span>
+          <span className="brand-tag">随手记录 · 自动总结 · 个人助理</span>
         </div>
       </div>
 
-      <div className="topbar-session">
-        {session ? (
-          <>
-            <StatusBadge label={status.label} tone={status.tone} />
-            <span className="topbar-title">{session.title || '未命名纪要'}</span>
-          </>
-        ) : (
-          <span className="topbar-title topbar-title-idle">随手记录</span>
-        )}
-      </div>
+      <nav className="v06-nav" aria-label="主导航">
+        {NAV_ITEMS.map((item) => {
+          const active = view === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={active ? 'v06-nav-item is-active' : 'v06-nav-item'}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => onNavigate?.(item.key)}
+            >
+              <Icon name={item.icon} size={15} />
+              <span>{item.label}</span>
+              {item.key === 'records' && inboxCount > 0 ? (
+                <span className="v06-nav-badge" title={`收件箱 ${inboxCount} 条待处理`}>
+                  {inboxCount > 99 ? '99+' : inboxCount}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
+
+      {view === 'records' ? (
+        <div className="topbar-session">
+          {session ? (
+            <>
+              <StatusBadge label={status.label} tone={status.tone} />
+              <span className="topbar-title">{session.title || '未命名纪要'}</span>
+            </>
+          ) : (
+            <span className="topbar-title topbar-title-idle">随手记录</span>
+          )}
+        </div>
+      ) : null}
 
       <div className="topbar-actions">
         {hasActive ? (
@@ -74,21 +117,34 @@ export function TopBar({
           </button>
         )}
 
+        <button type="button" className="btn btn-ghost v06-history-btn" onClick={onOpenHistory}>
+          <Icon name="history" size={15} />
+          <span className="v06-btn-label">历史会话</span>
+          {historyCount > 0 && <span className="count-pill">{historyCount}</span>}
+        </button>
+
         <span className="topbar-divider" aria-hidden="true" />
+
+        <button
+          type="button"
+          className="btn btn-soft v06-assistant-btn"
+          onClick={onOpenAssistant}
+          title="打开全局助理（Ctrl+K）"
+          aria-label="打开全局助理"
+        >
+          <Icon name="sparkle" size={15} />
+          助理
+          <kbd className="v06-kbd v06-assistant-kbd">Ctrl K</kbd>
+        </button>
 
         <button
           type="button"
           className="icon-btn topbar-settings"
           onClick={onOpenSettings}
           aria-label="大模型设置"
-          title="大模型设置"
+          title="大模型设置与诊断（模型 / 能力 / 诊断）"
         >
           <Icon name="settings" size={17} />
-        </button>
-        <button type="button" className="btn btn-ghost" onClick={onOpenHistory}>
-          <Icon name="history" size={15} />
-          历史会话
-          {historyCount > 0 && <span className="count-pill">{historyCount}</span>}
         </button>
       </div>
     </header>

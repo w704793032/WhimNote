@@ -18,7 +18,18 @@ import type {
 
 export type TripExportFormat = 'ics' | 'html' | 'md';
 
-const API_BASE = '/api';
+// 与外壳 api.ts 一致：运行时按当前路径推导，兼容本机根路径与 /whimnote/ 子路径。
+function computeAppBase(): string {
+  if (typeof window === 'undefined') return '';
+  const path = window.location.pathname || '/';
+  if (path.endsWith('/')) return path.replace(/\/+$/, '');
+  const slash = path.lastIndexOf('/');
+  const last = slash >= 0 ? path.slice(slash + 1) : path;
+  if (last.includes('.')) return slash > 0 ? path.slice(0, slash) : '';
+  return path.replace(/\/+$/, '');
+}
+const APP_BASE = computeAppBase();
+const API_BASE = `${APP_BASE}/api`;
 
 export class TripApiError extends Error {
   readonly status: number;

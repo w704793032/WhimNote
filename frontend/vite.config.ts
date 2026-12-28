@@ -9,6 +9,9 @@ const proxy = {
 }
 
 export default defineConfig({
+  // 相对 base：同一份 dist 既可在本机 http://127.0.0.1:8000/ 根路径运行，
+  // 也可在 https://moechu.online/whimnote/ 子路径运行。
+  base: './',
   plugins: [react()],
   server: {
     host: '127.0.0.1',

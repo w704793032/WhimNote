@@ -60,7 +60,18 @@ import {
   type EventStreamOptions,
 } from './lib/events';
 
-const API_BASE = '/api';
+// 运行时推导子路径：本机根路径 '/' → '/api'；公网子路径 '/whimnote/' → '/whimnote/api'。
+function computeAppBase(): string {
+  if (typeof window === 'undefined') return '';
+  const path = window.location.pathname || '/';
+  if (path.endsWith('/')) return path.replace(/\/+$/, '');
+  const slash = path.lastIndexOf('/');
+  const last = slash >= 0 ? path.slice(slash + 1) : path;
+  if (last.includes('.')) return slash > 0 ? path.slice(0, slash) : '';
+  return path.replace(/\/+$/, '');
+}
+export const APP_BASE = computeAppBase();
+export const API_BASE = `${APP_BASE}/api`;
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -194,7 +205,7 @@ async function readError(response: Response): Promise<ParsedError> {
 
 function resolveApiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
-  if (path.startsWith('/api')) return path;
+  if (path.startsWith('/api')) return `${APP_BASE}${path}`;
   return path.startsWith('/') ? `${API_BASE}${path}` : `${API_BASE}/${path}`;
 }
 
@@ -375,7 +386,10 @@ export const api = {
 
   /** 应用级 SSE 事件订阅（自动重连 / 续传；免鉴权 fetch 流）。 */
   subscribeEvents(options: EventStreamSubscribeOptions): EventStreamHandle {
-    return subscribeEventsRaw(options);
+    return subscribeEventsRaw({
+      ...options,
+      endpoint: options.endpoint ?? `${API_BASE}/events`,
+    });
   },
 
   // ===== v0.6：今日 / 事务 / 提醒 / 日程 / 记忆 / 回忆 / 收件箱 / 变更集 / 助理 =====

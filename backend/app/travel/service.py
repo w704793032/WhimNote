@@ -203,9 +203,40 @@ def normalize_brief(brief: Any, *, existing: dict[str, Any] | None = None, defau
     pace = str(raw.get("pace") or "balanced").strip()
     if pace not in VALID_PACES:
         raise ValueError("pace 仅支持 comfortable / balanced / special_forces")
-    travel_mode = str(raw.get("travel_mode") or "transit").strip()
-    if travel_mode not in VALID_MODES:
-        raise ValueError("travel_mode 仅支持 walking / driving / bicycling / transit")
+    incoming = brief if isinstance(brief, dict) else {}
+    existing_modes = [str(m).strip() for m in (existing or {}).get("travel_modes") or [] if str(m).strip() in VALID_MODES]
+    existing_single = str((existing or {}).get("travel_mode") or "").strip()
+    has_modes_input = "travel_modes" in incoming and incoming.get("travel_modes") is not None
+    has_single_input = "travel_mode" in incoming and str(incoming.get("travel_mode") or "").strip() != ""
+    travel_modes: list[str] = []
+    if has_modes_input:
+        raw_modes = incoming.get("travel_modes")
+        if isinstance(raw_modes, str):
+            raw_modes = [part.strip() for part in raw_modes.replace("，", ",").split(",") if part.strip()]
+        if not isinstance(raw_modes, (list, tuple)):
+            raise ValueError("travel_modes 必须是出行方式数组")
+        for item in raw_modes:
+            mode = str(item or "").strip()
+            if mode not in VALID_MODES:
+                raise ValueError("travel_modes 仅支持 walking / driving / bicycling / transit")
+            if mode not in travel_modes:
+                travel_modes.append(mode)
+    if not travel_modes and has_single_input:
+        single_mode = str(incoming.get("travel_mode") or "").strip()
+        if single_mode not in VALID_MODES:
+            raise ValueError("travel_mode 仅支持 walking / driving / bicycling / transit")
+        travel_modes = [single_mode]
+    if not travel_modes:
+        # 旧数据或无输入：沿用原有配置；都没有则 transit（TripBrief 默认值）。
+        if existing_modes:
+            travel_modes = existing_modes
+        elif existing_single in VALID_MODES:
+            travel_modes = [existing_single]
+        else:
+            travel_modes = [str(incoming.get("travel_mode") or "transit").strip()]
+    if not travel_modes or any(mode not in VALID_MODES for mode in travel_modes):
+        raise ValueError("请至少选择一种出行方式（walking / driving / bicycling / transit）")
+    travel_mode = travel_modes[0]
     try:
         max_walking_km = float(raw.get("max_walking_km") if raw.get("max_walking_km") not in (None, "") else 5)
     except (TypeError, ValueError) as exc:
@@ -255,6 +286,7 @@ def normalize_brief(brief: Any, *, existing: dict[str, Any] | None = None, defau
         "pace": pace,
         "max_walking_km": max_walking_km,
         "travel_mode": travel_mode,
+        "travel_modes": travel_modes,
         "start_time": normalize_clock(raw.get("start_time"), "09:00"),
         "end_time": normalize_clock(raw.get("end_time"), "21:00"),
         "day_windows": day_windows_raw,
@@ -291,6 +323,7 @@ def _trip_create_from_brief(brief: dict[str, Any]) -> TripCreate:
         "start_time": brief.get("start_time") or "09:00",
         "end_time": brief.get("end_time") or "21:00",
         "travel_mode": brief.get("travel_mode") or "transit",
+        "travel_modes": brief.get("travel_modes") or [],
         "max_walking_km": brief.get("max_walking_km", 5),
         "preferences": brief.get("preferences") or [],
         "constraints": brief.get("constraints") or [],
@@ -1323,6 +1356,23 @@ def restore_trip(trip_id: str, version: Any) -> dict[str, Any]:
 
 _PACE_LABELS = {"comfortable": "舒适", "balanced": "均衡", "special_forces": "特种兵"}
 _MODE_LABELS = {"walking": "步行", "driving": "驾车", "bicycling": "骑行", "transit": "公交"}
+
+
+def _brief_travel_modes(brief: dict[str, Any]) -> list[str]:
+    """当前 brief 的多选出行方式（旧数据退回单值）；用于对话重排时读取最新规划条件。"""
+    raw = [str(mode).strip() for mode in (brief.get("travel_modes") or []) if str(mode).strip() in VALID_MODES]
+    if not raw:
+        single = str(brief.get("travel_mode") or "").strip()
+        raw = [single] if single in VALID_MODES else []
+    return list(dict.fromkeys(raw))
+
+def _modes_label(source: dict[str, Any]) -> str:
+    """多选出行的展示：按已选顺序用「+」连接；旧数据退回单值。"""
+    modes = [str(m).strip() for m in (source.get("travel_modes") or []) if str(m).strip()]
+    if not modes:
+        modes = [str(source.get("travel_mode") or "transit").strip()]
+    labels = [_MODE_LABELS.get(mode, mode) for mode in modes]
+    return " + ".join(labels) if labels else "公交"
 _TYPE_LABELS = {"attraction": "景点", "restaurant": "餐饮", "hotel": "住宿", "shopping": "购物", "indoor": "室内", "other": "其他"}
 
 
@@ -1346,7 +1396,7 @@ def _export_brief_rows(trip: dict[str, Any]) -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = [
         ("主要活动城市", trip["destination"] or "未填写"),
         ("开始日期 / 天数", f"{trip['start_date']} 起 {trip['days']} 天"),
-        ("节奏 / 出行方式", f"{_PACE_LABELS.get(brief.get('pace'), brief.get('pace') or '均衡')} / {_MODE_LABELS.get(brief.get('travel_mode'), brief.get('travel_mode') or '公交')}"),
+        ("节奏 / 出行方式", f"{_PACE_LABELS.get(brief.get('pace'), brief.get('pace') or '均衡')} / {_modes_label(brief)}"),
         ("每日步行上限", f"{brief.get('max_walking_km', 5)} 公里"),
     ]
     if trip.get("departure_city"):
@@ -1770,6 +1820,12 @@ async def chat_trip(trip_id: str, message: Any) -> dict[str, Any]:
         _publish_plan_progress(trip_id, "正在应用规则调整")
         amap = get_amap_client()
         updated, notes = apply_operations(itinerary, rule_ops)
+        if any(op.get("type") in REPLAN_TYPES for op in rule_ops):
+            # 编辑表单后通过对话做雨天/节奏/步行上限重排时，使用最新 brief 里的多选出行方式。
+            brief_modes = _brief_travel_modes(brief)
+            if brief_modes:
+                updated["travel_modes"] = brief_modes
+                updated["travel_mode"] = brief_modes[0]
         updated = await replan_if_needed(updated, rule_ops, amap)
         append_operations(updated, rule_ops)
         reply = _rule_reply(notes)

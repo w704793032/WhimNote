@@ -33,6 +33,7 @@ export interface TripBrief {
   pace?: Pace;
   max_walking_km?: number;
   travel_mode?: TravelMode;
+  travel_modes?: TravelMode[];
   start_time?: string;
   end_time?: string;
   day_windows?: Record<string, { start_time?: string; end_time?: string }>;
@@ -86,6 +87,7 @@ export interface ItineraryItem {
   duration_minutes: number;
   travel_minutes_from_previous: number;
   distance_km_from_previous: number;
+  travel_mode_from_previous?: string;
   note: string;
   locked: boolean;
   weather_fit: WeatherFit;
@@ -140,6 +142,7 @@ export interface Itinerary {
   end_time?: string;
   pace?: Pace;
   travel_mode?: TravelMode;
+  travel_modes?: TravelMode[];
   max_walking_km?: number;
   places: Place[];
   initial_places?: Place[];

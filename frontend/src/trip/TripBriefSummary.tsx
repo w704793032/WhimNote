@@ -6,7 +6,7 @@ import {
   paceLabel,
   splitList,
   textOf,
-  travelModeLabel,
+  travelModesLabel,
   tripDateSummary,
 } from './trip-utils';
 import type { Trip } from './trip-types';
@@ -35,6 +35,8 @@ export function TripBriefSummary({ trip, onEdit, editDisabled = false }: TripBri
   const notes = textOf(brief.notes);
   const pace = textOf(brief.pace);
   const mode = textOf(brief.travel_mode);
+  const modeList = (Array.isArray(brief.travel_modes) ? brief.travel_modes : []).map((m) => String(m)).filter(Boolean);
+  const travelModes = modeList.length > 0 ? modeList : (mode ? [mode] : []);
   const walking = brief.max_walking_km;
   const startTime = textOf(brief.start_time);
   const endTime = textOf(brief.end_time);
@@ -113,10 +115,10 @@ export function TripBriefSummary({ trip, onEdit, editDisabled = false }: TripBri
               <span className="trip-brief-value">{paceLabel(pace)}</span>
             </div>
           )}
-          {mode && (
+          {travelModes.length > 0 && (
             <div className="trip-brief-item">
               <span className="trip-brief-label">出行方式</span>
-              <span className="trip-brief-value">{travelModeLabel(mode)}</span>
+              <span className="trip-brief-value">{travelModesLabel(travelModes, mode)}</span>
             </div>
           )}
           {walking !== undefined && walking !== null && Number.isFinite(Number(walking)) && (

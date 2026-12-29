@@ -291,6 +291,7 @@ def trip_create_from_itinerary(itinerary: dict[str, Any], *, places: list[dict[s
         "end_time": itinerary.get("end_time") or "21:00",
         "pace": itinerary.get("pace") or "balanced",
         "travel_mode": itinerary.get("travel_mode") or "transit",
+        "travel_modes": itinerary.get("travel_modes") or [],
         "max_walking_km": itinerary.get("max_walking_km", 5),
         "day_windows": itinerary.get("day_windows") or {},
         "preferences": itinerary.get("preferences") or [],

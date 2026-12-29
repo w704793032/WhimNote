@@ -111,6 +111,12 @@ export function travelModeLabel(mode?: TravelMode | string | null): string {
   return TRAVEL_MODE_LABELS[mode ?? ''] ?? (mode || '—');
 }
 
+export function travelModesLabel(modes?: (TravelMode | string)[] | null, fallback?: string | null): string {
+  const list = (modes ?? []).filter((mode): mode is TravelMode => Boolean(mode));
+  if (list.length === 0 && fallback) list.push(fallback as TravelMode);
+  return list.length > 0 ? list.map((mode) => travelModeLabel(mode)).join(' + ') : '—';
+}
+
 export const WEATHER_FIT_LABELS: Record<string, string> = {
   good: '适宜',
   caution: '需留意',

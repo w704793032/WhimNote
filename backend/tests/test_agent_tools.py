@@ -349,6 +349,10 @@ def test_read_tools_with_fake_services(agent_db, fake_services):
     assert _call("create_trip", {})["ok"] is False
     no_job = _call("create_trip", {"destination": "苏州", "auto_start": False})
     assert no_job["ok"] is True and no_job["job_id"] is None and no_job["trip"]["status"] == "draft"
+    # 助理也能一次传入多种出行方式（如既可以驾车也可以步行）。
+    combo = _call("create_trip", {"destination": "成都", "start_date": "2026-12-29", "travel_modes": ["walking", "driving"], "auto_start": False})
+    assert combo["ok"] is True
+    assert fake_services.trip_calls[-1]["brief"]["travel_modes"] == ["walking", "driving"]
 
 
 def test_capture_note_writes_standalone_inbox_message(agent_db, fake_services):

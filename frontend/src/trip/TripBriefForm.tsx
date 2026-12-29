@@ -12,7 +12,7 @@ import {
   splitList,
   textOf,
 } from './trip-utils';
-import type { Trip, TripBrief } from './trip-types';
+import type { TravelMode, Trip, TripBrief } from './trip-types';
 
 interface FormValues {
   title: string;
@@ -21,7 +21,7 @@ interface FormValues {
   start_date: string;
   days: string;
   pace: string;
-  travel_mode: string;
+  travel_modes: string[];
   max_walking_km: string;
   travelers: string;
   budget: string;
@@ -45,7 +45,7 @@ const MANAGED_KEYS = [
   'constraints',
   'pace',
   'max_walking_km',
-  'travel_mode',
+  'travel_modes',
   'start_time',
   'end_time',
   'lodging_area',
@@ -63,7 +63,11 @@ function initialValues(trip?: Trip | null): FormValues {
     start_date: startDate,
     days: String(daysValue),
     pace: textOf(brief.pace) || 'balanced',
-    travel_mode: textOf(brief.travel_mode) || 'transit',
+    travel_modes: (() => {
+      const raw = Array.isArray(brief.travel_modes) ? brief.travel_modes.filter((mode): mode is TravelMode => ['walking', 'driving', 'bicycling', 'transit'].includes(String(mode))) : [];
+      if (raw.length > 0) return raw.map((mode) => String(mode));
+      return [textOf(brief.travel_mode) || 'transit'];
+    })(),
     max_walking_km:
       brief.max_walking_km !== undefined && brief.max_walking_km !== null && Number.isFinite(Number(brief.max_walking_km))
         ? String(brief.max_walking_km)
@@ -95,6 +99,8 @@ interface TripBriefFormProps {
 
 export function TripBriefForm({ mode, trip, onClose, onSubmit }: TripBriefFormProps) {
   const [values, setValues] = useState<FormValues>(() => initialValues(mode === 'edit' ? trip : null));
+  // 新建时默认 transit 只是占位：首次点选另一种方式会替换它，而不是悄悄把 transit 留在组合里。
+  const [modeTouched, setModeTouched] = useState(mode === 'edit');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const firstFieldRef = useRef<HTMLInputElement | null>(null);
@@ -124,10 +130,24 @@ export function TripBriefForm({ mode, trip, onClose, onSubmit }: TripBriefFormPr
 
   const paceOptions = ['comfortable', 'balanced', 'special_forces'];
   const modeOptions = ['walking', 'driving', 'bicycling', 'transit'];
+  const toggleMode = (option: string) => {
+    const current = values.travel_modes;
+    if (!modeTouched) {
+      setModeTouched(true);
+      setField('travel_modes', [option]);
+      return;
+    }
+    if (current.includes(option)) {
+      if (current.length > 1) setField('travel_modes', current.filter((mode) => mode !== option));
+    } else {
+      setField('travel_modes', [...current, option]);
+    }
+  };
   const hasItinerary = mode === 'edit' && Boolean(trip?.current_version);
 
   const errors = useMemo(() => {
     const list: string[] = [];
+    if (values.travel_modes.length === 0) list.push('请至少选择一种出行方式');
     if (!values.destination.trim()) list.push('请填写主要活动城市');
     if (!values.start_date) list.push('请选择出发日期');
     else if (!parseDateOnly(values.start_date)) list.push('出发日期格式应为 YYYY-MM-DD');
@@ -160,7 +180,8 @@ export function TripBriefForm({ mode, trip, onClose, onSubmit }: TripBriefFormPr
       start_date: values.start_date,
       days: Number(values.days),
       pace: values.pace,
-      travel_mode: values.travel_mode,
+      travel_mode: (values.travel_modes[0] || 'transit') as TravelMode,
+      travel_modes: values.travel_modes as TravelMode[],
       max_walking_km: Number(values.max_walking_km),
       start_time: values.start_time || '09:00',
       end_time: values.end_time || '21:00',
@@ -329,9 +350,9 @@ export function TripBriefForm({ mode, trip, onClose, onSubmit }: TripBriefFormPr
                       <button
                         type="button"
                         key={option}
-                        className={values.travel_mode === option ? 'trip-seg-btn is-active' : 'trip-seg-btn'}
-                        aria-pressed={values.travel_mode === option}
-                        onClick={() => setField('travel_mode', option)}
+                        className={values.travel_modes.includes(option) ? 'trip-seg-btn is-active' : 'trip-seg-btn'}
+                        aria-pressed={values.travel_modes.includes(option)}
+                        onClick={() => toggleMode(option)}
                       >
                         <TripIcon
                           name={
@@ -349,6 +370,7 @@ export function TripBriefForm({ mode, trip, onClose, onSubmit }: TripBriefFormPr
                       </button>
                     ))}
                   </div>
+                  <span className="trip-field-hint">可多选（如 驾车 + 步行）；短距离优先步行，其余在已选方式中选最快；至少保留一种。</span>
                 </div>
                 <label className="trip-field">
                   <span className="trip-field-label">每天步行上限（公里）</span>

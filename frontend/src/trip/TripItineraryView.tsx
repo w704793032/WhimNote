@@ -11,6 +11,7 @@ import {
   paceLabel,
   placeTypeLabel,
   travelModeLabel,
+  travelModesLabel,
   weatherFitLabel,
 } from './trip-utils';
 import type { Itinerary, TripBrief } from './trip-types';
@@ -38,8 +39,10 @@ export function TripItineraryView({ itinerary, brief, amap, activeDay, onActiveD
   const warnings = useMemo(() => collectWarnings(activePlan, itinerary), [activePlan, itinerary]);
   const weather = getWeatherView(activePlan?.weather);
   const mode = itinerary.travel_mode || brief.travel_mode || 'walking';
+  const modeList = (Array.isArray(itinerary.travel_modes) ? itinerary.travel_modes : []).map((m) => String(m)).filter(Boolean);
+  const travelModes = modeList.length > 0 ? modeList : ((Array.isArray(brief.travel_modes) && brief.travel_modes.length > 0) ? brief.travel_modes.map((m) => String(m)) : [mode]);
   const pace = itinerary.pace || brief.pace || 'balanced';
-  const modeIcon = travelModeIcon(mode);
+  const modeIcon = travelModes.length > 1 ? 'route' : travelModeIcon(mode);
   const items = activePlan?.items ?? [];
   const candidatePlaces = itinerary.places.length > 0 ? itinerary.places : itinerary.initial_places ?? [];
   const originText = itinerary.origin || brief.destination || '起点';
@@ -50,6 +53,7 @@ export function TripItineraryView({ itinerary, brief, amap, activeDay, onActiveD
     to: item.place_name,
     minutes: item.travel_minutes_from_previous,
     km: item.distance_km_from_previous,
+    mode: item.travel_mode_from_previous || '',
   }));
 
   const weatherSource =
@@ -87,7 +91,7 @@ export function TripItineraryView({ itinerary, brief, amap, activeDay, onActiveD
         </span>
         <span className="trip-chip">
           <TripIcon name={modeIcon} size={12} />
-          {travelModeLabel(mode)}
+          {travelModesLabel(travelModes, mode)}
         </span>
         <span className="trip-chip">
           <TripIcon name="walk" size={12} />
@@ -206,7 +210,8 @@ export function TripItineraryView({ itinerary, brief, amap, activeDay, onActiveD
                           <TripIcon name="chevron-right" size={13} />
                           <span className="trip-leg-stop trip-leg-stop-to">{leg.to}</span>
                           <span className="trip-leg-meta">
-                            <TripIcon name={modeIcon} size={12} />
+                            <TripIcon name={leg.mode ? travelModeIcon(leg.mode) : modeIcon} size={12} />
+                            {leg.mode ? travelModeLabel(leg.mode) + ' · ' : ''}
                             {leg.minutes > 0 || leg.km > 0
                               ? formatMinutes(leg.minutes) + ' · ' + Number(leg.km || 0).toFixed(1) + ' 公里'
                               : '开始游览'}

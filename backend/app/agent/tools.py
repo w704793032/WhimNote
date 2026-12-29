@@ -933,6 +933,8 @@ def _tool_create_trip(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     for key in ("destination", "departure_city", "start_date", "days", "pace", "max_walking_km", "travel_mode", "notes", "lodging_area"):
         if args.get(key) not in (None, ""):
             brief[key] = args.get(key)
+    if args.get("travel_modes") is not None:
+        brief["travel_modes"] = _as_str_list(args.get("travel_modes"), split=True) or []
     if args.get("travelers") is not None:
         brief["travelers"] = _as_str_list(args.get("travelers"), split=True) or []
     if args.get("preferences") is not None:
@@ -1233,7 +1235,7 @@ def _build_tool_schemas() -> list[dict[str, Any]]:
         ),
         _schema(
             "create_trip",
-            "创建一趟行程并启动后台规划（trip_plan 异步）。用户明确说出目的地和大概日期/天数即可调用；缺目的地或日期时先问 1–2 个问题。信息写入 brief。",
+            "创建一趟行程并启动后台规划（trip_plan 异步）。用户明确说出目的地和大概日期/天数即可调用；缺目的地或日期时先问 1–2 个问题。信息写入 brief。出行方式可多选（travel_modes）；用户说‘可以驾车也可以步行/开车加步行’时传多个。",
             {
                 "destination": _S("目的地城市（必填，除非已给 places）"),
                 "departure_city": _S("出发城市（可选）"),
@@ -1245,7 +1247,8 @@ def _build_tool_schemas() -> list[dict[str, Any]]:
                 "constraints": _A("限制条件列表（可选，如 ['不吃辣','不爬山']）"),
                 "pace": _E("节奏，默认 balanced", ["comfortable", "balanced", "special_forces"]),
                 "max_walking_km": {"type": "number", "description": "每日最大步行公里数，默认 5"},
-                "travel_mode": _E("交通方式，默认 transit", ["walking", "driving", "bicycling", "transit"]),
+                "travel_mode": _E("单一交通方式（旧参数，默认 transit）；多选请用 travel_modes", ["walking", "driving", "bicycling", "transit"]),
+                "travel_modes": {"type": "array", "items": {"type": "string", "enum": ["walking", "driving", "bicycling", "transit"]}, "description": "可多选的出行方式，如 [\"driving\",\"walking\"]；短距离优先步行，其余在已选方式中选最快；会优先于 travel_mode"},
                 "day_windows": {"type": "object", "description": "每天时间窗：{天序号: {start_time,end_time}}（可选）"},
                 "lodging_area": _S("住宿区域（可选）"),
                 "notes": _S("补充说明（可选）"),

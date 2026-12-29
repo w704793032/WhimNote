@@ -17,6 +17,7 @@ from ..prompts import load_prompt
 from ..settings_service import get_llm_config
 from .amap import AmapClient, get_amap_client
 from .engine import (
+    REPLAN_TYPES,
     agent_failure_notice,
     append_operations,
     apply_operations,
@@ -437,7 +438,7 @@ class TravelCapability:
                 "items": [
                     {
                         key: item.get(key)
-                        for key in ("place_name", "place_type", "start_time", "end_time", "note", "locked", "weather_fit")
+                        for key in ("place_name", "place_type", "start_time", "end_time", "note", "locked", "weather_fit", "travel_mode_from_previous")
                         if item.get(key) is not None
                     }
                     for item in day.get("items") or []
@@ -454,6 +455,7 @@ class TravelCapability:
                 })
             elif isinstance(ref, str):
                 refs.append({"url": ref})
+        travel_modes = cls._effective_travel_modes(itinerary, brief)
         return {
             "origin": itinerary.get("origin") or brief.get("destination") or "",
             "destination": itinerary.get("destination") or brief.get("destination") or itinerary.get("origin") or "",
@@ -465,7 +467,8 @@ class TravelCapability:
             "end_time": itinerary.get("end_time", brief.get("end_time", "21:00")),
             "day_windows": itinerary.get("day_windows") or brief.get("day_windows") or {},
             "pace": itinerary.get("pace") or brief.get("pace"),
-            "travel_mode": itinerary.get("travel_mode") or brief.get("travel_mode"),
+            "travel_mode": travel_modes[0],
+            "travel_modes": travel_modes,
             "max_walking_km": itinerary.get("max_walking_km", brief.get("max_walking_km")),
             "preferences": itinerary.get("preferences") or brief.get("preferences") or [],
             "constraints": itinerary.get("constraints") or brief.get("constraints") or [],
@@ -510,12 +513,15 @@ class TravelCapability:
         departure = itinerary.get("departure_city") or brief.get("departure_city") or ""
         places = "、".join(str(place.get("name", "")) for place in itinerary.get("places", [])) or "暂无候选地点"
         day_windows = itinerary.get("day_windows") or brief.get("day_windows") or {}
+        travel_modes = self._effective_travel_modes(itinerary, brief)
+        mode_text = " + ".join(mode_labels.get(mode, str(mode)) for mode in travel_modes)
+        mode_note = "（已选方式可组合：短距离步行由规划器优先，其余按所选方式选最快）" if len(travel_modes) > 1 else ""
         head = (
             f"请为以下行程生成完整规划：主要活动城市为{origin}"
             + (f"（从{departure}出发）" if departure else "")
             + f"，{itinerary.get('start_date')}开始，持续{itinerary.get('days')}天，"
             f"{pace_labels.get(itinerary.get('pace'), itinerary.get('pace'))}强度，"
-            f"{mode_labels.get(itinerary.get('travel_mode'), itinerary.get('travel_mode'))}出行，"
+            f"{mode_text}出行{mode_note}，"
             f"每天可安排 {itinerary.get('start_time', '09:00')}–{itinerary.get('end_time', '21:00')}。"
         )
         if day_windows:
@@ -565,6 +571,7 @@ class TravelCapability:
             "day_windows": itinerary.get("day_windows") or {},
             "pace": itinerary.get("pace"),
             "travel_mode": itinerary.get("travel_mode"),
+            "travel_modes": itinerary.get("travel_modes") or [],
             "max_walking_km": itinerary.get("max_walking_km"),
             "preferences": itinerary.get("preferences") or [],
             "constraints": itinerary.get("constraints") or [],
@@ -580,7 +587,7 @@ class TravelCapability:
                     "date": day.get("date"),
                     "weather": day.get("weather", {}),
                     "items": [
-                        {key: item.get(key) for key in ("place_name", "place_type", "start_time", "end_time", "note", "locked")}
+                        {key: item.get(key) for key in ("place_name", "place_type", "start_time", "end_time", "note", "locked", "travel_mode_from_previous")}
                         for item in day.get("items", [])
                     ],
                     "warnings": day.get("warnings", []),
@@ -632,8 +639,40 @@ class TravelCapability:
         return any(keyword in normalized for keyword in ("删除", "删掉", "移除", "去掉", "不去了", "取消这个地点", "remove", "delete"))
 
     @staticmethod
-    def _trip_from_itinerary(itinerary: dict[str, Any]) -> TripCreate:
-        return trip_create_from_itinerary(itinerary)
+    def _brief_travel_modes(brief: dict[str, Any] | None) -> list[str]:
+        """读取当前 brief 里最新的出行方式（多选优先；旧数据退回单值）。"""
+        brief = brief or {}
+        raw = [str(mode).strip() for mode in (brief.get("travel_modes") or []) if str(mode).strip()]
+        if not raw:
+            single = str(brief.get("travel_mode") or "").strip()
+            raw = [single] if single else []
+        return list(dict.fromkeys(mode for mode in raw if mode in ("walking", "driving", "bicycling", "transit")))
+
+    @classmethod
+    def _effective_travel_modes(cls, itinerary: dict[str, Any], brief: dict[str, Any] | None = None) -> list[str]:
+        """提示词/上下文/重排共用的出行方式：最新 brief 优先，旧数据退回行程本身。"""
+        modes = cls._brief_travel_modes(brief)
+        if modes:
+            return modes
+        modes = cls._brief_travel_modes(itinerary)
+        return modes or ["transit"]
+
+    @classmethod
+    def _trip_from_itinerary(cls, itinerary: dict[str, Any], brief: dict[str, Any] | None = None) -> TripCreate:
+        trip = trip_create_from_itinerary(itinerary)
+        modes = cls._brief_travel_modes(brief)
+        if modes:
+            # brief 是规划条件来源：编辑表单后即使对话重排，也按最新多选组合计算。
+            trip = trip.model_copy(update={"travel_modes": modes, "travel_mode": modes[0]})
+        return trip
+
+    @classmethod
+    def _apply_brief_modes(cls, itinerary: dict[str, Any], brief: dict[str, Any] | None = None) -> dict[str, Any]:
+        modes = cls._brief_travel_modes(brief)
+        if modes:
+            itinerary["travel_modes"] = modes
+            itinerary["travel_mode"] = modes[0]
+        return itinerary
 
     async def _execute_tool(
         self,
@@ -643,6 +682,7 @@ class TravelCapability:
         *,
         allow_replan: bool = True,
         allow_candidate_delete: bool = False,
+        brief: dict[str, Any] | None = None,
     ) -> tuple[str, list[str], list[dict[str, Any]]]:
         """执行一个工具；itinerary 原地更新；返回 (JSON 结果字符串, notes, operations)。"""
         if name == "get_current_itinerary":
@@ -650,7 +690,7 @@ class TravelCapability:
         if name == "plan_itinerary":
             if not allow_replan:
                 return self._json({"error": "当前消息未明确要求重新规划，不能替换现有行程。"}), [], []
-            fresh = await self.plan_builder(self._trip_from_itinerary(itinerary))
+            fresh = await self.plan_builder(self._trip_from_itinerary(itinerary, brief))
             preserved = {
                 key: itinerary.get(key)
                 for key in ("id", "created_at", "version", "operations", "initial_places", "agent_session")
@@ -694,6 +734,8 @@ class TravelCapability:
                 operations.append(operation)
             if operations:
                 updated, notes = self.operation_applier(itinerary, operations)
+                if any(op.get("type") in REPLAN_TYPES for op in operations):
+                    updated = self._apply_brief_modes(updated, brief)
                 updated = await self.replan(updated, operations)
             else:
                 updated, notes = itinerary, []
@@ -835,6 +877,7 @@ class TravelCapability:
                     name, args, itinerary,
                     allow_replan=allow_replan,
                     allow_candidate_delete=self._is_candidate_delete_request(user_message),
+                    brief=brief,
                 )
             except Exception as exc:  # noqa: BLE001 - 工具失败喂回模型
                 logger.info("travel tool %s failed: %s", name, exc)

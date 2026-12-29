@@ -274,7 +274,7 @@ def detect_backtracking(places: list[PlaceInput], anchor: PlaceInput | None = No
 def validate_day_plan(
     day: dict[str, Any],
     max_walking_km: float,
-    travel_mode: str,
+    travel_mode: str | list[str],
     anchor: PlaceInput | None = None,
     place_lookup: dict[str, PlaceInput] | None = None,
 ) -> list[str]:
@@ -306,8 +306,16 @@ def validate_day_plan(
             pass
         if place_lookup and name in place_lookup:
             item_places.append(place_lookup[name])
-    if travel_mode == "walking" and max_walking_km > 0 and total_distance > max_walking_km + 0.05:
-        issues.append(f"walking limit exceeded: {round(total_distance, 2)}km > {max_walking_km}km")
+    modes = [travel_mode] if isinstance(travel_mode, str) else list(travel_mode or [])
+    if "walking" in modes and max_walking_km > 0:
+        items_with_mode = [item for item in day.get("items", []) if item.get("travel_mode_from_previous")]
+        if items_with_mode:
+            walking_distance = sum(float(item.get("distance_km_from_previous") or 0) for item in items_with_mode if item.get("travel_mode_from_previous") == "walking")
+        else:
+            # 旧版 itinerary 没有逐段方式字段；单步行时全部距离都按步行算。
+            walking_distance = total_distance
+        if walking_distance > max_walking_km + 0.05:
+            issues.append(f"walking limit exceeded: {round(walking_distance, 2)}km > {max_walking_km}km")
     if detect_backtracking(item_places, anchor):
         issues.append("possible backtracking")
     return issues
@@ -336,7 +344,7 @@ def validate_itinerary(itinerary: dict[str, Any]) -> list[str]:
         day_issues = validate_day_plan(
             day,
             float(itinerary.get("max_walking_km") or 0),
-            itinerary.get("travel_mode", "walking"),
+            itinerary.get("travel_modes") or itinerary.get("travel_mode", "walking"),
             anchor,
             places,
         )
@@ -418,6 +426,21 @@ def day_window(trip: TripCreate, day: int) -> tuple[str, str]:
     return trip.start_time, trip.end_time
 
 
+TRAVEL_MODES = ("walking", "driving", "bicycling", "transit")
+# 多选组合时：短于此距离的接驳优先步行，其余从所选的非步行方式里选最快。
+WALKING_SHORT_LEG_KM = 1.2
+
+
+def trip_travel_modes(trip: TripCreate) -> list[str]:
+    """返回本次行程允许的出行方式；旧数据只有 travel_mode 时退化为单元素列表。"""
+    raw = [str(mode).strip() for mode in (getattr(trip, "travel_modes", None) or [])]
+    modes = list(dict.fromkeys(mode for mode in raw if mode in TRAVEL_MODES))
+    if not modes:
+        fallback = str(getattr(trip, "travel_mode", "") or "walking").strip()
+        modes = [fallback if fallback in TRAVEL_MODES else "walking"]
+    return modes
+
+
 def _trip_base_fields(trip: TripCreate) -> dict[str, Any]:
     day_windows: dict[str, Any] = {}
     for key, window in (trip.day_windows or {}).items():
@@ -434,7 +457,8 @@ def _trip_base_fields(trip: TripCreate) -> dict[str, Any]:
         "start_time": trip.start_time,
         "end_time": trip.end_time,
         "pace": trip.pace,
-        "travel_mode": trip.travel_mode,
+        "travel_mode": trip_travel_modes(trip)[0],
+        "travel_modes": trip_travel_modes(trip),
         "max_walking_km": trip.max_walking_km,
         "day_windows": day_windows,
         "preferences": list(trip.preferences),
@@ -455,6 +479,50 @@ async def resolve_route(amap: AmapClient, mode: str, previous: PlaceInput | None
         except Exception:
             pass
     return estimate_route(origin, destination, mode)
+
+
+async def resolve_route_for_trip(
+    amap: AmapClient,
+    trip: TripCreate,
+    previous: PlaceInput | None,
+    place: PlaceInput,
+    *,
+    walking_used_km: float = 0.0,
+) -> dict[str, Any]:
+    """按 trip.travel_modes 选择本段实际方式并返回路线。
+
+    - 单方式：与旧行为一致（walking 超限由调用方根据 walking_over_limit 决定跳过）。
+    - 多方式：<=1.2km 且仍在每日步行额度内 → 步行；否则在其余已选方式中选耗时最短；
+      没有任何非步行方式可选时退回步行（并标记 walking_over_limit）。
+    返回值含 minutes / distance_km / mode，可能含 walking_over_limit 或 estimated。
+    """
+    modes = trip_travel_modes(trip)
+    routes: dict[str, dict[str, Any]] = {}
+    for mode in modes:
+        route = await resolve_route(amap, mode, previous, place, trip.origin)
+        routes[mode] = {**route, "mode": mode}
+    limit = float(trip.max_walking_km or 0)
+    walking_route = routes.get("walking")
+    if len(modes) == 1:
+        route = routes[modes[0]]
+        if modes[0] == "walking" and limit > 0 and walking_used_km + float(route.get("distance_km") or 0) > limit + 0.05:
+            route = {**route, "walking_over_limit": True}
+        return route
+    if walking_route is not None:
+        walk_distance = float(walking_route.get("distance_km") or 0)
+        walk_fits_limit = limit <= 0 or walking_used_km + walk_distance <= limit + 0.05
+        if walk_fits_limit and walk_distance <= WALKING_SHORT_LEG_KM:
+            return walking_route
+    others = [
+        routes[mode]
+        for mode in modes
+        if mode != "walking"
+    ]
+    if others:
+        return min(others, key=lambda route: (int(route.get("minutes") or 0), modes.index(str(route.get("mode")))))
+    # 只选了步行（理论上已被上面的单方式分支覆盖）：保持旧语义。
+    route = routes[modes[0]]
+    return {**route, "walking_over_limit": True} if limit > 0 and walking_used_km + float(route.get("distance_km") or 0) > limit + 0.05 else route
 
 
 async def resolve_origin_anchor(trip: TripCreate, amap: AmapClient) -> tuple[PlaceInput | None, dict[str, Any] | None]:
@@ -599,6 +667,7 @@ async def build_itinerary(trip: TripCreate, amap: AmapClient) -> dict[str, Any]:
             )
         total_travel = 0
         total_distance = 0.0
+        walking_used_km = 0.0
         skipped_places: list[str] = []
         walking_skipped_places: list[str] = []
         meal_window_issues: list[str] = []
@@ -606,7 +675,7 @@ async def build_itinerary(trip: TripCreate, amap: AmapClient) -> dict[str, Any]:
         time_limit_reached = False
         for place, meal_slot in sequence:
             current_before_route = current
-            route = await resolve_route(amap, trip.travel_mode, previous, place, trip.origin)
+            route = await resolve_route_for_trip(amap, trip, previous, place, walking_used_km=walking_used_km)
             current += timedelta(minutes=route["minutes"])
             if meal_slot:
                 target_hour = 12 if meal_slot == "lunch" else 18
@@ -629,12 +698,7 @@ async def build_itinerary(trip: TripCreate, amap: AmapClient) -> dict[str, Any]:
             if current > end_limit:
                 time_limit_reached = True
                 break
-            if (
-                trip.travel_mode == "walking"
-                and trip.max_walking_km > 0
-                and total_distance + route["distance_km"] > trip.max_walking_km + 0.05
-                and not place.locked
-            ):
+            if route.get("walking_over_limit") and not place.locked:
                 skipped_places.append(place.name)
                 walking_skipped_places.append(place.name)
                 current = current_before_route
@@ -659,10 +723,13 @@ async def build_itinerary(trip: TripCreate, amap: AmapClient) -> dict[str, Any]:
                 note=note,
                 locked=place.locked,
                 weather_fit=weather_fit,
+                travel_mode_from_previous=str(route.get("mode") or ""),
             )
             items.append(item.model_dump(mode="json"))
             total_travel += route["minutes"]
             total_distance += route["distance_km"]
+            if route.get("mode") == "walking":
+                walking_used_km += float(route.get("distance_km") or 0)
             previous = place
             current += timedelta(minutes=config["buffer"])
         warnings: list[str] = []

@@ -74,6 +74,8 @@ class TripCreate(BaseModel):
     start_time: str = "09:00"
     end_time: str = "21:00"
     travel_mode: TravelMode = "walking"
+    # v0.6.3：可多选；travel_mode 为首选/旧版单值兼容字段。空列表时按 [travel_mode]。
+    travel_modes: list[TravelMode] = Field(default_factory=list)
     max_walking_km: float = Field(default=10, ge=0, le=80)
     preferences: list[str] = Field(default_factory=list)
     constraints: list[str] = Field(default_factory=list)
@@ -135,6 +137,7 @@ class TripBrief(BaseModel):
     pace: Pace = "balanced"
     max_walking_km: float = Field(default=5, ge=0, le=80)
     travel_mode: TravelMode = "transit"
+    travel_modes: list[TravelMode] = Field(default_factory=list)
     start_time: str = "09:00"
     end_time: str = "21:00"
     day_windows: dict[str, DayWindow] = Field(default_factory=dict)
@@ -185,6 +188,8 @@ class ItineraryItem(BaseModel):
     note: str = ""
     locked: bool = False
     weather_fit: Literal["good", "caution", "poor"] = "good"
+    # v0.6.3：本段实际采用的方式（多选时可为 walking/driving/... 混合）；空为旧版数据。
+    travel_mode_from_previous: str = ""
 
 
 class DayPlan(BaseModel):
@@ -207,6 +212,7 @@ class Itinerary(BaseModel):
     end_time: str = "21:00"
     pace: Pace
     travel_mode: str
+    travel_modes: list[str] = Field(default_factory=list)
     max_walking_km: float
     places: list[PlaceInput]
     day_plans: list[DayPlan]

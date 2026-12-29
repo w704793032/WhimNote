@@ -3899,3 +3899,104 @@ h6.v06-md-h {
   .v06-topbar.is-records-view { gap: 4px; }
   .v06-records-hint { display: none; }
 }
+
+/* ==========================================================
+   v0.6.3 全部栏目统一再设计：行程移动端分层、回忆筛选折叠、收件箱历史折叠
+   ========================================================== */
+.trip-mobile-toolbar { display: none; }
+.trip-mobile-toggle-input { display: none; }
+.recall-filter-toggle { display: none; }
+.recall-filter-chevron { transition: transform 0.15s ease; }
+.recall-filter-chevron.is-open { transform: rotate(90deg); }
+.inbox-resolved { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); }
+.inbox-resolved summary { padding: 4px 0; cursor: pointer; color: var(--text-muted); font-size: 12px; }
+
+@media (max-width: 900px) {
+  .trip-mobile-toolbar {
+    display: flex;
+    gap: 6px;
+    padding: 6px 12px 0;
+  }
+  .trip-mobile-toggle-btn {
+    flex: 1 1 0;
+    text-align: center;
+    padding: 7px 4px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 650;
+  }
+  #trip-mobile-list-toggle:checked ~ .trip-mobile-toolbar label[for="trip-mobile-list-toggle"],
+  #trip-mobile-details-toggle:checked ~ .trip-mobile-toolbar label[for="trip-mobile-details-toggle"],
+  #trip-mobile-chat-toggle:checked ~ .trip-mobile-toolbar label[for="trip-mobile-chat-toggle"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  /* 默认只看逐日行程：列表、长需求、候选、版本、地图/路程、对话都按需展开 */
+  .trip-shell.has-selection .trip-side,
+  .trip-shell.has-selection .trip-chat,
+  .trip-shell.has-selection .trip-brief-card,
+  .trip-shell.has-selection .trip-places,
+  .trip-shell.has-selection .trip-versions,
+  .trip-shell.has-selection .trip-map-wrap,
+  .trip-shell.has-selection .trip-legs { display: none; }
+  #trip-mobile-list-toggle:checked ~ .trip-shell.has-selection .trip-side { display: flex; }
+  #trip-mobile-chat-toggle:checked ~ .trip-shell.has-selection .trip-chat { display: flex; }
+  #trip-mobile-details-toggle:checked ~ .trip-shell.has-selection .trip-brief-card,
+  #trip-mobile-details-toggle:checked ~ .trip-shell.has-selection .trip-places,
+  #trip-mobile-details-toggle:checked ~ .trip-shell.has-selection .trip-versions,
+  #trip-mobile-details-toggle:checked ~ .trip-shell.has-selection .trip-map-wrap,
+  #trip-mobile-details-toggle:checked ~ .trip-shell.has-selection .trip-legs { display: block; }
+  .trip-head { padding: 12px 12px 8px; gap: 8px; }
+  .trip-head-actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    width: 100%;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+    gap: 4px;
+  }
+  .trip-head-actions::-webkit-scrollbar { display: none; }
+  .trip-title { font-size: 19px; }
+  .trip-main-scroll { padding: 12px 12px 22px; }
+}
+
+@media (max-width: 700px) {
+  .recall-filter-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    margin-top: 6px;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-muted);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .recall-filters { display: none; }
+  .recall-filters.is-open { display: block; }
+  .recall-query-row { flex-wrap: nowrap; }
+  .recall-query { flex: 1 1 auto; min-width: 0; }
+  .recall-submit { flex: none; width: auto; padding-inline: 10px; }
+  .recall-examples {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .recall-examples::-webkit-scrollbar { display: none; }
+  .recall-example { flex: none; }
+  .recall-index-bar { display: none; }
+  .recall-panel { padding: 10px 12px; border-radius: 14px; }
+  .recall-main-tabs { margin-bottom: 8px; }
+}
+
+@media (max-width: 700px) {
+  .recall-examples > .v06-hint { display: none; }
+}

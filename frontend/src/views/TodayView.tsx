@@ -496,7 +496,8 @@ export function TodayView({
     ? `${briefObj.kind === 'weekly' ? '周回顾' : '每日简报'}${briefObj.date_key ? ` · ${relativeDateLabel(briefObj.date_key)}` : ''}`
     : '';
   const taskTotal = tasksDue.length + tasksOverdue.length;
-  const previewInbox = inbox.slice(0, 5);
+  const activeInbox = inbox.filter((item) => item.changes.length === 0 || item.changes.some((change) => String(change.status ?? 'pending') === 'pending'));
+  const previewInbox = activeInbox.slice(0, 2);
 
   const nowSec = Math.floor(Date.now() / 1000);
   const hasUrgentReminder = remindersDue.some(
@@ -787,7 +788,7 @@ export function TodayView({
               </>
             ) : null}
 
-            {inbox.length > 0 || inboxError || (inboxLoading && inbox.length === 0) ? (
+            {activeInbox.length > 0 || inboxError || (inboxLoading && inbox.length === 0) ? (
               <>
             <section className="v06-card today-inbox" aria-label="收件箱建议">
               <div className="v06-card-head">
@@ -796,7 +797,7 @@ export function TodayView({
                   收件箱建议
                 </h2>
                 <div className="v06-card-head-actions">
-                  {inbox.length > 0 ? <span className="v06-card-count">{inbox.length}</span> : null}
+                  {activeInbox.length > 0 ? <span className="v06-card-count">{activeInbox.length}</span> : null}
                   <button type="button" className="v06-linkbtn" onClick={onOpenInbox}>
                     查看全部收件箱
                     <Icon name="chevron" size={12} />
@@ -816,7 +817,7 @@ export function TodayView({
                 ) : null}
                 {inboxLoading && inbox.length === 0 ? (
                   <V06Loading label="正在读取收件箱…" />
-                ) : inbox.length === 0 ? (
+                ) : activeInbox.length === 0 ? (
                   <V06Empty
                     compact
                     icon="inbox"
@@ -830,7 +831,8 @@ export function TodayView({
                       const text = (message.text || '').trim();
                       const href = safeHttpUrl(message.source_url);
                       const busy = inboxItemBusy === message.id;
-                      const pendingCount = item.changes.filter((change) => String(change.status ?? 'pending') === 'pending').length;
+                      const pendingForItem = item.changes.filter((change) => String(change.status ?? 'pending') === 'pending');
+                      const pendingCount = pendingForItem.length;
                       return (
                         <article className="inbox-item today-inbox-item" key={message.id}>
                           <div className="inbox-item-head">
@@ -863,9 +865,9 @@ export function TodayView({
                               ))}
                             </div>
                           ) : null}
-                          {item.changes.length > 0 ? (
+                          {pendingForItem.length > 0 ? (
                             <div className="chg-list inbox-changes">
-                              {item.changes.map((change) => (
+                              {pendingForItem.map((change) => (
                                 <ChangeCard
                                   key={change.id}
                                   change={change}
@@ -879,7 +881,9 @@ export function TodayView({
                               ))}
                             </div>
                           ) : (
-                            <p className="v06-muted inbox-no-suggestion">还没有建议：可能仍在后台整理，稍后会自动刷新。</p>
+                            <p className="v06-muted inbox-no-suggestion">
+                              {item.changes.length > 0 ? '这条记录的建议已处理；到「记录 → 收件箱」可查看历史。' : '还没有建议：可能仍在后台整理，稍后会自动刷新。'}
+                            </p>
                           )}
                           <div className="inbox-item-actions">
                             <button
@@ -905,9 +909,9 @@ export function TodayView({
                         </article>
                       );
                     })}
-                    {inbox.length > previewInbox.length ? (
+                    {activeInbox.length > previewInbox.length ? (
                       <button type="button" className="btn btn-ghost btn-sm today-inbox-more" onClick={onOpenInbox}>
-                        还有 {inbox.length - previewInbox.length} 条，去收件箱查看
+                        还有 {activeInbox.length - previewInbox.length} 条待处理，去收件箱查看
                         <Icon name="chevron" size={12} />
                       </button>
                     ) : null}

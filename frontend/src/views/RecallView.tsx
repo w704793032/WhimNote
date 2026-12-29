@@ -67,6 +67,7 @@ function formatDocs(docs: SearchStats['docs']): string {
 
 function SearchPanel() {
   const [query, setQuery] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [types, setTypes] = useState<string[]>(ALL_DOC_TYPES);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -201,7 +202,16 @@ function SearchPanel() {
           ))}
         </div>
 
-        <div className="recall-filters">
+        <button
+          type="button"
+          className="recall-filter-toggle"
+          aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen((value) => !value)}
+        >
+          {filtersOpen ? '收起筛选' : '筛选来源 / 日期'}
+          <Icon name="chevron" size={12} className={filtersOpen ? 'recall-filter-chevron is-open' : 'recall-filter-chevron'} />
+        </button>
+        <div className={filtersOpen ? 'recall-filters is-open' : 'recall-filters'}>
           <div className="recall-type-row">
             <span className="recall-filter-label">来源</span>
             {ALL_DOC_TYPES.map((type) => {

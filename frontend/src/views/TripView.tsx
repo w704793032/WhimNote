@@ -1085,7 +1085,29 @@ export function TripView({ notify }: TripViewProps) {
 
   return (
     <div className="trip-root">
-      <div className={welcomeMode ? 'trip-shell is-welcome' : 'trip-shell'}>
+      {/* 手机端面板开关（纯 CSS checkbox）：默认只看逐日行程，其余内容按需展开 */}
+      <input type="checkbox" id="trip-mobile-list-toggle" className="trip-mobile-toggle-input" aria-hidden="true" />
+      <input type="checkbox" id="trip-mobile-details-toggle" className="trip-mobile-toggle-input" aria-hidden="true" />
+      <input type="checkbox" id="trip-mobile-chat-toggle" className="trip-mobile-toggle-input" aria-hidden="true" />
+      {selectedId ? (
+        <div className="trip-mobile-toolbar" role="group" aria-label="手机端行程面板">
+          <label htmlFor="trip-mobile-list-toggle" className="trip-mobile-toggle-btn">行程列表</label>
+          <label htmlFor="trip-mobile-details-toggle" className="trip-mobile-toggle-btn">完整详情</label>
+          <label
+            htmlFor="trip-mobile-chat-toggle"
+            className="trip-mobile-toggle-btn"
+            onClick={() => {
+              window.setTimeout(() => {
+                const box = document.getElementById('trip-mobile-chat-toggle') as HTMLInputElement | null;
+                if (box?.checked) document.querySelector('.trip-chat')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 80);
+            }}
+          >
+            对话调整
+          </label>
+        </div>
+      ) : null}
+      <div className={welcomeMode ? 'trip-shell is-welcome' : selectedId ? 'trip-shell has-selection' : 'trip-shell'}>
         <aside className="trip-panel trip-side" aria-label="行程列表">
           <div className="trip-side-head">
             <div>

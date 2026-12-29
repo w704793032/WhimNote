@@ -199,7 +199,9 @@ export function InboxPanel({ notify, eventState, onInboxCount }: InboxPanelProps
             const text = (message.text || '').trim();
             const href = safeHttpUrl(message.source_url);
             const busy = busyId === message.id;
-            const pendingCount = item.changes.filter((change) => String(change.status ?? 'pending') === 'pending').length;
+                  const pendingChanges = item.changes.filter((change) => String(change.status ?? 'pending') === 'pending');
+                  const resolvedChanges = item.changes.filter((change) => String(change.status ?? 'pending') !== 'pending');
+                  const pendingCount = pendingChanges.length;
             const resolvedCount = item.changes.length - pendingCount;
             return (
               <article className="inbox-item inbox-card" key={message.id} data-message-id={message.id}>
@@ -253,9 +255,9 @@ export function InboxPanel({ notify, eventState, onInboxCount }: InboxPanelProps
                         : '点「接受」才会写入；「忽略」不会产生对象。已生效的可在卡片上撤销。'}
                     </span>
                   </div>
-                  {item.changes.length > 0 ? (
+                  {pendingChanges.length > 0 ? (
                     <div className="chg-list inbox-changes">
-                      {item.changes.map((change) => (
+                      {pendingChanges.map((change) => (
                         <ChangeCard
                           key={change.id}
                           change={change}
@@ -264,11 +266,30 @@ export function InboxPanel({ notify, eventState, onInboxCount }: InboxPanelProps
                         />
                       ))}
                     </div>
-                  ) : (
+                  ) : item.changes.length === 0 ? (
                     <p className="inbox-no-suggestion v06-muted">
                       <Icon name="clock" size={13} /> 暂无建议：后台抽取完成后会自动出现。
                     </p>
+                  ) : (
+                    <p className="inbox-no-suggestion v06-muted">
+                      <Icon name="check" size={13} /> 这条记录的 {resolvedCount} 条建议已处理，可在下方展开回看/撤销。
+                    </p>
                   )}
+                  {resolvedChanges.length > 0 ? (
+                    <details className="inbox-resolved">
+                      <summary>历史建议 {resolvedChanges.length} 条（展开查看/撤销）</summary>
+                      <div className="chg-list inbox-changes">
+                        {resolvedChanges.map((change) => (
+                          <ChangeCard
+                            key={change.id}
+                            change={change}
+                            notify={notify}
+                            onChanged={() => bump()}
+                          />
+                        ))}
+                      </div>
+                    </details>
+                  ) : null}
                 </div>
 
                 <footer className="inbox-item-actions">

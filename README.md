@@ -4,7 +4,7 @@
 
 当前进度：**v0.6.0（2026-12-28）一步到位上线**——唯一 Agent Core + life / memory / travel / inbox 能力域 + 统一变更集；原 v0.5 纪要、图片与导出全部保留。
 
-> 本机正在运行：<http://127.0.0.1:8000>（**v0.6.0 免登录**，直接打开即进入「今日」；服务仅监听 127.0.0.1）。
+> **运行方式（2026-12-29 晚更新）**：本机不再常驻 `http://127.0.0.1:8000`，Windows 计划任务 `WhimNote` 已禁用；日常使用公网入口，本机仅用于临时调试。功能改完后直接同步到远程服务器（见「公网部署」）。
 > 公网入口：<https://moechu.online/whimnote/>（统一登录，**仅管理员账号**可访问；普通成员与匿名访问被拒绝）。
 
 ## 界面预览
@@ -137,6 +137,7 @@ v0.6 不是多个版本的拼盘：**一个 WhimNote、一个 FastAPI 进程、�
 
 - **鉴权**：沿用 `moechu.online` 的统一登录 `moechu-auth`；新增内部端点 `/_moechu/admin-auth`，要求会话为 `role=admin`。nginx 对 `/whimnote/` 做 `auth_request`：匿名 → 302 统一登录页；普通成员 → 403「已登录，但该页面拒绝访问」；管理员 → 正常进入。`moechu-auth` 原有的 4 个账号中只有 `w-j-y1995@163.com` 是 admin（本次未改密码）。
 - **架构**：同一台服务器；`whimnote.service`（systemd，User=whimnote）跑在 `127.0.0.1:8000`，代码 `/opt/whimnote/app`、数据 `/opt/whimnote/data`、配置 `/opt/whimnote/app/.env`（0600）；`moechu-auth` Docker 容器（`127.0.0.1:3050`）恢复运行并随 Docker 开机自启；`docker.service` 与 `whimnote.service` 均已 enable 并实测重启恢复。
+- **更新流程（2026-12-29 晚起）**：本机不再作为常驻/发布实例；本地开发与临时调试后，将 `backend/app` 与构建后的 `frontend/dist` 直接同步到 `/opt/whimnote/app`（保留远端 `.env`），修正属主/权限并 `systemctl restart whimnote`；前端改完必须重新构建 dist（远端没有 Node）。
 - **子路径支持**：前端改为相对 base（`base: './'`）并在运行时按 `location.pathname` 推导 API/SSE/附件/导出地址；同一份 `frontend/dist` 在本机根路径 `http://127.0.0.1:8000/` 和公网 `/whimnote/` 都可用。nginx `proxy_pass http://127.0.0.1:8000/` 去掉前缀。
 - **数据**：远端首次启动使用本机当晚快照（4 场 / 24 消息 / 3 附件 / 20 导出）；附件与导出的绝对路径已从 Windows 改为 `/opt/whimnote/data/...` 并验证 200。此后本地与远端为独立实例，不再自动同步。
 - **运维/回滚**：完整部署记录、备份路径与命令在 `D:\project\new_ideas\self-machine\whimnote-deploy\DEPLOY.md`（不在本仓库内；含 nginx/auth 备份目录、DB 备份路径、更新与回滚步骤）。
@@ -235,19 +236,19 @@ Copy-Item .env.example .env
 
 健康检查：<http://127.0.0.1:8000/api/health>
 
-#### 后台常驻 / 登录自启（Windows，推荐）
+#### 本机调试（不设后台常驻、不注册计划任务）
 
-`uvicorn --reload` 会随终端或 DSH 会话结束而退出。需要长期在线时，用 `scripts\start_whimnote.ps1` 启动（日志写到 `backend\data\logs\whimnote-v06.out.log` / `whimnote-v06.err.log`），并注册**当前用户**的登录计划任务 `WhimNote`，这样关闭 DSH 后服务仍在、重新登录 Windows 会自动拉起。当前机器已注册并正在运行该任务：
+本机自 2026-12-29 晚起不再常驻服务：Windows 计划任务 `WhimNote` 已禁用，本机 8000 已停止。日常使用公网入口；只有调试时才临时启动本机服务，调完即停，**不要重新启用/注册计划任务，也不要让计划任务自动启动本机服务**。
 
 ```powershell
-# 查看状态 / 启动（无需管理员；仅当前用户）
-Get-ScheduledTask -TaskName WhimNote | Select-Object TaskName,State
-Start-ScheduledTask -TaskName WhimNote
-# 手动前台运行（调试用，随终端退出）
+# 临时调试（随终端退出；不要 --reload 长时间挂着）
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+# 如需后台进程方式调试：scripts\start_whimnote.ps1（仅调试用，结束请停掉进程）
 ```
 
-若 8000 无法访问，先运行 `Start-ScheduledTask -TaskName WhimNote`，再访问健康检查；计划任务的启动脚本 `scripts\start_whimnote.ps1` 也兼容 Windows PowerShell 5.1，可手动运行。换机注册计划任务可复用 `docs\v06-实现说明.md` 中的注册命令。
+- 本机服务确认停掉：`Get-NetTCPConnection -LocalPort 8000 -State Listen`（无输出即已关闭）。
+- 计划任务应保持 `Disabled`：`Get-ScheduledTask -TaskName WhimNote | Select-Object TaskName,State`。
+- 更新功能时：本地改代码/构建前端 → 直接同步到远程 `/opt/whimnote/app` → `systemctl restart whimnote`；不再依赖本机常驻服务。步骤见上文「公网部署」与 `docs/v06-实现说明.md`。
 
 ### 3. 前端
 

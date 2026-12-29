@@ -1,9 +1,9 @@
-# WhimNote v0.6.0 local backend launcher (run by the 'WhimNote' logon scheduled task).
+# WhimNote v0.6.0 local backend launcher - DEBUG ONLY (the WhimNote scheduled task is disabled since 2026-12-29).
+# Do not re-register the task; run only for temporary local debugging. Production runs on the remote server.
 # ASCII-only so Windows PowerShell 5.1 can parse it regardless of file encoding.
 $ErrorActionPreference = 'Stop'
 # If port 8000 is already listening (e.g. a previous wrapper was ended but its Python child
-# survived), exit now instead of starting a duplicate. The 5-minute repetition trigger
-# re-runs this script to self-heal if the server is ever not listening.
+# survived), exit now instead of starting a duplicate.
 $listening = $false
 try {
     $client = New-Object System.Net.Sockets.TcpClient

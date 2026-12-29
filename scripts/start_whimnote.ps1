@@ -1,6 +1,18 @@
 # WhimNote v0.6.0 local backend launcher (run by the 'WhimNote' logon scheduled task).
 # ASCII-only so Windows PowerShell 5.1 can parse it regardless of file encoding.
 $ErrorActionPreference = 'Stop'
+# If port 8000 is already listening (e.g. a previous wrapper was ended but its Python child
+# survived), exit now instead of starting a duplicate. The 5-minute repetition trigger
+# re-runs this script to self-heal if the server is ever not listening.
+$listening = $false
+try {
+    $client = New-Object System.Net.Sockets.TcpClient
+    $iar = $client.BeginConnect('127.0.0.1', 8000, $null, $null)
+    if ($iar.AsyncWaitHandle.WaitOne(800)) { $client.EndConnect($iar); $listening = $true }
+    $client.Close()
+} catch { }
+if ($listening) { exit 0 }
+
 $root = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $root '.venv\Scripts\python.exe'
 $logDir = Join-Path $root 'backend\data\logs'

@@ -706,6 +706,7 @@ export function SummaryPanel({
 }: SummaryPanelProps) {
   const [mode, setMode] = useState<AutoMode>('0');
   const [previewTab, setPreviewTab] = useState<PreviewTab>('minutes');
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
 
   const rawAutoSeconds = session?.auto_summary_seconds;
   const autoSeconds =
@@ -751,7 +752,7 @@ export function SummaryPanel({
   };
 
   return (
-    <aside className="panel summary-panel">
+    <aside className={mobilePreviewOpen ? 'panel summary-panel is-mobile-open' : 'panel summary-panel'}>
       <header className="panel-head summary-head">
         <div className="summary-head-main">
           <div className="summary-title-row">
@@ -1010,6 +1011,19 @@ export function SummaryPanel({
           <span>继承自《{session.continued_from_title}》</span>
         </div>
       )}
+
+      {session ? (
+        <button
+          type="button"
+          className="summary-mobile-toggle"
+          aria-expanded={mobilePreviewOpen}
+          onClick={() => setMobilePreviewOpen((value) => !value)}
+        >
+          <Icon name={mobilePreviewOpen ? 'chevron' : 'note'} size={13} />
+          {mobilePreviewOpen ? '收起纪要预览' : '展开纪要预览'}
+          <Icon name="chevron" size={12} className={mobilePreviewOpen ? 'summary-mobile-chevron is-open' : 'summary-mobile-chevron'} />
+        </button>
+      ) : null}
 
       <div className="panel-body summary-body">
         {loading ? (

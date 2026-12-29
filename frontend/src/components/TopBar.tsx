@@ -50,7 +50,7 @@ export function TopBar({
   const activeTitle = activeSession?.title?.trim() || '未命名纪要';
 
   return (
-    <header className="topbar v06-topbar">
+    <header className={view === 'records' ? 'topbar v06-topbar is-records-view' : 'topbar v06-topbar'}>
       <div className="topbar-brand">
         <span className="brand-mark">
           <Icon name="sparkle" size={18} />

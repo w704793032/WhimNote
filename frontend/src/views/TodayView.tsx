@@ -471,7 +471,7 @@ export function TodayView({
       setCaptureText('');
       setCaptureError(null);
     } else {
-      notify('请从右下角打开助理再发送这句话。', 'info');
+      notify('请从顶部打开「助理」再发送这句话。', 'info');
     }
   };
 

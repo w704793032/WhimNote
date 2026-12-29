@@ -511,7 +511,7 @@ export function TaskPanel({ notify, eventState }: { notify: NotifyFn; eventState
                   {active ? (
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="btn btn-ghost btn-sm arr-task-cancel"
                       disabled={busyId !== null}
                       onClick={() => void runAction(task, 'cancel')}
                     >

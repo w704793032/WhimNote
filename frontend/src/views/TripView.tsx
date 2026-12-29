@@ -1248,7 +1248,7 @@ export function TripView({ notify }: TripViewProps) {
                         <TripIcon name="plus" size={16} />
                         新建行程
                       </button>
-                      <span className="trip-welcome-hint">也可以对右下角「助理」说：这个周末带爸妈去成都</span>
+                      <span className="trip-welcome-hint">也可以对顶部「助理」说：这个周末带爸妈去成都</span>
                     </div>
                     <ul className="trip-welcome-points">
                       <li>

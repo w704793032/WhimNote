@@ -3695,3 +3695,207 @@ h6.v06-md-h {
 .cal-date-jump .v06-hint {
   white-space: nowrap;
 }
+
+/* ==========================================================
+   v0.6.2 手机端：底部导航 + 信息降噪（仅 <=700px，桌面不变）
+   ========================================================== */
+@media (max-width: 700px) {
+  /* 顶栏压成一行；导航移到屏幕底部固定 */
+  .topbar.v06-topbar {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+  }
+  .topbar.v06-topbar .topbar-brand {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .v06-topbar .brand-tag { display: none; }
+  .v06-topbar .brand-mark { width: 30px; height: 30px; border-radius: 9px; }
+  .v06-topbar .brand-name { font-size: 17px; }
+  .v06-topbar .topbar-actions {
+    order: 0;
+    width: auto;
+    margin-left: auto;
+    justify-content: flex-end;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .v06-topbar .topbar-actions .btn { padding: 6px 8px; font-size: 12px; }
+  .v06-topbar .v06-quick-btn { padding-inline: 10px; }
+  .v06-topbar .v06-assistant-btn { padding: 6px 8px; }
+  .v06-topbar .icon-btn { width: 30px; height: 30px; }
+  .v06-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 70;
+    order: initial;
+    width: 100%;
+    flex-basis: auto;
+    gap: 2px;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    background: rgba(255, 255, 255, 0.97);
+    box-shadow: 0 -6px 20px rgba(35, 33, 29, 0.08);
+    backdrop-filter: blur(12px);
+  }
+  .v06-nav-item {
+    position: relative;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 2px;
+    padding: 5px 2px 3px;
+    border-radius: 10px;
+    font-size: 10.5px;
+    line-height: 1.2;
+  }
+  .v06-nav-item .icon { width: 19px; height: 19px; }
+  .v06-nav-item.is-active { background: var(--accent-soft); box-shadow: none; }
+  .v06-nav-badge {
+    position: absolute;
+    top: 1px;
+    left: calc(50% + 5px);
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    font-size: 9px;
+  }
+  .v06-page { padding: 10px 10px 92px; }
+  .v06-records-shell { padding-bottom: 68px; }
+  .v06-trip-host { padding-bottom: 68px; }
+  /* 手机端顶栏已常驻「助理」，去掉遮挡内容的浮动按钮 */
+  .agent-fab { display: none; }
+
+  /* 通用降噪 */
+  .v06-page-head { margin-bottom: 8px; }
+  .v06-page-title { font-size: 21px; }
+  .v06-page-sub { display: none; }
+  .v06-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    padding: 2px;
+    margin-bottom: 8px;
+    scrollbar-width: none;
+  }
+  .v06-tabs::-webkit-scrollbar { display: none; }
+  .v06-tab { flex: none; padding: 4px 9px; font-size: 12px; }
+  .v06-hint { font-size: 11px; }
+
+  /* 安排 */
+  .arr-hint { display: none; }
+  .arr-toolbar { margin-bottom: 6px; }
+  .arr-main-tabs { margin-bottom: 8px; }
+  .arr-quick-add { margin-bottom: 8px; padding: 4px 5px 4px 9px; }
+  .arr-task-list, .arr-reminder-list { gap: 6px; }
+  .arr-task, .arr-reminder { padding: 8px 10px; gap: 6px; }
+  .arr-task-detail { display: none; }
+  .arr-task-title, .arr-reminder-text { font-size: 13px; }
+  .arr-task-meta, .arr-reminder-meta { margin-top: 3px; font-size: 11px; gap: 4px 8px; }
+  .arr-task-actions, .arr-reminder-actions { gap: 2px; }
+  .arr-task-actions .btn, .arr-reminder-actions .btn { padding: 5px 7px; font-size: 11.5px; }
+  .arr-task-cancel { display: none !important; }
+  .arr-panel > .v06-empty:not(.is-compact) { padding: 20px 10px; }
+
+  /* 今日：首屏只留标题、命令框、提醒与日程/任务，其余降级 */
+  .today-hero { margin-bottom: 8px; }
+  .today-hero-head { margin-bottom: 8px; gap: 2px; }
+  .today-hero-text { flex-basis: 100%; }
+  .today-hero-tools { display: none; }
+  .today-eyebrow { font-size: 10.5px; }
+  .today-greeting { margin: 3px 0 0; font-size: 21px; }
+  .today-hero-sub { display: none; }
+  .today-command { padding: 8px; border-radius: 14px; box-shadow: var(--shadow-sm); }
+  .today-command-field { padding: 2px 4px 2px 8px; gap: 6px; }
+  .today-command-input { min-height: 38px; padding: 5px 2px; font-size: 13.5px; line-height: 1.55; }
+  .today-command-send { padding: 7px 9px; font-size: 12px; }
+  .today-command-foot { margin-top: 5px; gap: 3px 5px; align-items: center; }
+  .today-command-prompts {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    width: 100%;
+    padding-bottom: 1px;
+    scrollbar-width: none;
+  }
+  .today-command-prompts::-webkit-scrollbar { display: none; }
+  .today-command-prompts-label { display: none; }
+  .today-prompt-chip { flex: none; padding: 3px 9px; font-size: 11.5px; }
+  .today-inbox-submit { padding: 4px 8px; font-size: 11.5px; }
+  .today-command-hint { display: none; }
+  .today-stats { display: none; }
+  .today-reminders { margin-bottom: 8px; }
+  .today-view .v06-card { margin-bottom: 8px; }
+  .today-columns { gap: 8px; margin-bottom: 8px; }
+  .today-view .v06-card-head { padding: 8px 12px; }
+  .today-brief-preview { display: none; }
+  .today-view .v06-empty.is-compact {
+    flex-direction: row;
+    text-align: left;
+    padding: 9px 12px;
+  }
+  .today-view .v06-empty.is-compact .v06-empty-icon { display: none; }
+  .today-view .v06-empty.is-compact .v06-empty-desc { display: none; }
+  .today-view .v06-empty.is-compact .v06-empty-title { font-size: 12.5px; font-weight: 600; }
+  .today-task { padding: 7px 8px; gap: 6px; }
+  .today-task-detail { display: none; }
+  .today-task-title { font-size: 13px; }
+  .today-task-meta { font-size: 11px; }
+  .today-task-actions .btn { padding: 5px 8px; font-size: 11.5px; }
+  .today-reminder { padding: 8px 10px; gap: 8px; }
+  .today-reminder-text { font-size: 13px; }
+  .today-reminder-meta { font-size: 11px; }
+  .today-reminder-actions .btn { padding: 5px 8px; font-size: 11.5px; }
+
+  /* 行程欢迎页只保留主按钮与一句提示 */
+  .trip-welcome { padding: 22px 14px 20px; gap: 7px; }
+  .trip-welcome h1 { font-size: 24px; }
+  .trip-welcome p { font-size: 13px; line-height: 1.65; }
+  .trip-welcome-points { display: none; }
+  .trip-welcome-actions { margin-bottom: 4px; }
+  .trip-welcome-hint { font-size: 11px; }
+  .trip-shell.is-welcome .trip-main { min-height: 0; }
+}
+
+/* bottom nav fixed; the header's backdrop-filter must be removed on mobile because
+   backdrop-filter creates a containing block that would anchor position:fixed to the header. */
+@media (max-width: 700px) {
+  .topbar.v06-topbar {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* 手机端：记录页的旧版纪要预览默认收起（点按钮展开），并让记录页顶栏不拥挤 */
+.summary-mobile-toggle { display: none; }
+@media (max-width: 700px) {
+  .summary-mobile-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: calc(100% - 24px);
+    margin: 0 12px 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-muted);
+    color: var(--accent-strong);
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+  .summary-mobile-toggle .summary-mobile-chevron {
+    margin-left: auto;
+    transform: rotate(90deg);
+    transition: transform 0.15s ease;
+  }
+  .summary-mobile-toggle .summary-mobile-chevron.is-open { transform: rotate(-90deg); }
+  .summary-panel .summary-body { display: none; }
+  .summary-panel.is-mobile-open .summary-body { display: block; }
+  .v06-topbar.is-records-view .brand-text { display: none; }
+  .v06-topbar.is-records-view { gap: 4px; }
+  .v06-records-hint { display: none; }
+}
